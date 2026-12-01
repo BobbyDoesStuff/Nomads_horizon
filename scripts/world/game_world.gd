@@ -13,7 +13,7 @@ const BACKGROUND_TEX := preload("res://assets/tiles/background.png")
 const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
 const RIPPLE_SCRIPT := preload("res://scripts/effects/ripple.gd")
 const RESOURCE_SCRIPT := preload("res://scripts/world/resource_node.gd")
-const BUILD_SCRIPT := preload("res://scripts/world/build_manager.gd")
+const BUILD_SCRIPT := preload("res://scripts/world/house_manager.gd")
 const CAMPFIRE_SCRIPT := preload("res://scripts/world/campfire.gd")
 
 var _remote_players: Dictionary = {}
@@ -33,6 +33,7 @@ var _dist_w: int = 0
 var _dist_h: int = 0
 var _water_mat: ShaderMaterial = null
 var _nav_ready: bool = false
+var _house_seq: int = 0        # per-peer counter for unique house ids
 
 
 func _ready() -> void:
@@ -210,10 +211,114 @@ func _place_campfire() -> void:
 
 
 func _setup_build() -> void:
-	## Build system (block placement on an isometric grid).
+	## Build system (house placement / construction).
 	var build = BUILD_SCRIPT.new()
 	build.name = "BuildManager"
 	add_child(build)
+
+
+# ------------------------------------------------------------------ house building
+func _next_house_id() -> String:
+	var pid: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 1
+	_house_seq += 1
+	return "house_%d_%d" % [pid, _house_seq]
+
+
+func request_place_house(pos: Vector2) -> Node2D:
+	## Called by the local player. Spawns the house here (so the builder has a node
+	## to walk to) and relays the placement to the other peers.
+	var house_id := _next_house_id()
+	var house: Node2D = _spawn_house(house_id, pos)
+	if house == null:
+		return null
+	if multiplayer.multiplayer_peer == null or multiplayer.get_peers().size() == 0:
+		return house  # singleplayer
+	if NetworkManager.is_server:
+		_broadcast_house_spawn.rpc(house_id, pos)
+	else:
+		recv_house_spawn.rpc_id(1, house_id, pos)
+	return house
+
+
+func _spawn_house(house_id: String, pos: Vector2) -> Node2D:
+	if get_node_or_null(house_id):
+		return null  # already placed here (dedupe on the originating peer)
+	var build := get_node_or_null("BuildManager")
+	if build == null:
+		return null
+	var house: Node2D = build.place_house(pos)
+	house.name = house_id
+	return house
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func recv_house_spawn(house_id: String, pos: Vector2) -> void:
+	if not NetworkManager.is_server:
+		return
+	_spawn_house(house_id, pos)
+	_broadcast_house_spawn.rpc(house_id, pos)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _broadcast_house_spawn(house_id: String, pos: Vector2) -> void:
+	_spawn_house(house_id, pos)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func recv_build_start(peer_id: int, facing: int = 0) -> void:
+	if not NetworkManager.is_server:
+		return
+	var p := get_node_or_null(str(peer_id))
+	if p:
+		p.set_remote_building(true, facing)
+	_broadcast_build_start.rpc(peer_id, facing)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _broadcast_build_start(peer_id: int, facing: int = 0) -> void:
+	if peer_id == multiplayer.get_unique_id():
+		return
+	var p := get_node_or_null(str(peer_id))
+	if p:
+		p.set_remote_building(true, facing)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func recv_build_stop(peer_id: int) -> void:
+	if not NetworkManager.is_server:
+		return
+	var p := get_node_or_null(str(peer_id))
+	if p:
+		p.set_remote_building(false)
+	_broadcast_build_stop.rpc(peer_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _broadcast_build_stop(peer_id: int) -> void:
+	if peer_id == multiplayer.get_unique_id():
+		return
+	var p := get_node_or_null(str(peer_id))
+	if p:
+		p.set_remote_building(false)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func recv_tool(peer_id: int, tool: int) -> void:
+	if not NetworkManager.is_server:
+		return
+	var p := get_node_or_null(str(peer_id))
+	if p:
+		p.set_remote_tool(tool)
+	_broadcast_tool.rpc(peer_id, tool)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _broadcast_tool(peer_id: int, tool: int) -> void:
+	if peer_id == multiplayer.get_unique_id():
+		return
+	var p := get_node_or_null(str(peer_id))
+	if p:
+		p.set_remote_tool(tool)
 
 
 func _add_collision_polygon(body: StaticBody2D, img: Image, fallback_size: Vector2) -> void:

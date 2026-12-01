@@ -42,13 +42,11 @@ var _hunger_timer:   float   = 0.0
 var _nearby_resource: Node   = null  # resource node in range (axe/pickaxe equipped)
 var _near_water:     bool    = false # near/touching/inside water (fishing rod)
 var _water_dir:      Vector2 = Vector2.ZERO  # direction toward the nearest water
-var _build_mode:     bool    = false # build mode active
-var _build_layer:    int     = -1    # build layer (-1 = auto-stack, >= 0 = explicit)
-var _build_tile:     int     = 10    # current block type (cube tile index)
-var _build_flip_h:   bool    = false # horizontal rotation
-var _build_flip_v:   bool    = false # vertical rotation
-var _rotation_mode:  bool    = false # R: rotate block with arrow keys
-var _ghost:          Sprite2D = null # block placement preview
+var _placing:        bool    = false # house placement mode (hammer + B)
+var _ghost:          Node2D  = null  # house ghost preview (follows the cursor)
+var _building_house: Node2D  = null  # house the player is constructing (auto-walks + hammers)
+var _hammering:      bool    = false # local player is actively hammering the house
+var _remote_building: bool   = false # remote replica: this player is shown building
 var _time_since_damage: float      = 0.0
 var _healthbar:          ProgressBar = null
 
@@ -106,6 +104,7 @@ const REGEN_DELAY := 5.0      # seconds of no damage before regen starts
 const REGEN_RATE := 10.0      # hp restored per second
 const INTERP_DELAY := 0.1     # render remote players this far in the past (s)
 const SNAP_LIFETIME := 1.0    # discard snapshots older than this (s)
+const BUILD_RANGE := 260.0    # how close the player must stand to a house to build it
 
 
 func _ready() -> void:
@@ -229,7 +228,13 @@ func _apply_frames(sf: SpriteFrames) -> void:
 
 func _on_animation_finished() -> void:
 	if _channeling:
-		return  # sustained action reached its "hold" frame — stay there
+		return  # sustained action (harvest) reached its "hold" frame — stay there
+	if _hammering or _remote_building:
+		# Building — replay the (non-looping) hammer swing to keep hammering.
+		_attacking = false  # clear any melee swing that got triggered mid-build
+		var sprite: AnimatedSprite2D = $AnimatedSprite2D
+		sprite.play(ANIM_ATTACK[_facing_dir])
+		return
 	_attacking = false
 	_play_anim(ANIM_IDLE[_facing_dir])
 
@@ -237,14 +242,42 @@ func _on_animation_finished() -> void:
 func _set_tool(index: int) -> void:
 	if index == _current_tool:
 		return
+	if _placing:
+		_set_place_mode(false)  # switching tools cancels house placement
+	_cancel_building()  # switching tools abandons the current build
 	_cancel_harvest()  # stop harvesting before switching tools
+	_apply_tool(index)
+	_sync_tool()  # show other players which tool we're now holding
+
+
+func set_remote_tool(index: int) -> void:
+	## Remote-only: apply a tool the owning player switched to (without re-syncing).
+	if index == _current_tool:
+		return
+	_apply_tool(index)
+
+
+func _apply_tool(index: int) -> void:
 	_current_tool = index
 	_channeling = false  # switching tools interrupts any sustained action
+	_attacking = false   # ...and any in-progress swing
 	var tool := "none"
 	if index >= 0 and index < TOOLS.size():
 		tool = TOOLS[index]
 	var attack_sheet := _attack_sheet()
 	WorkerThreadPool.add_task(_build_frames_task.bind(tool, attack_sheet, index, _action_loop(), _action_frame_count()))
+
+
+func _sync_tool() -> void:
+	if multiplayer.multiplayer_peer == null or multiplayer.get_peers().size() == 0:
+		return
+	var world := get_parent()
+	if world and world.has_method("recv_tool"):
+		var pid := name.to_int()
+		if NetworkManager.is_server:
+			world._broadcast_tool.rpc(pid, _current_tool)
+		else:
+			world.recv_tool.rpc_id(1, pid, _current_tool)
 
 
 func _build_frames_task(tool: String, attack_sheet: String, index: int, loop_attack: bool, frame_count: int) -> void:
@@ -350,7 +383,9 @@ func _is_channel_tool() -> bool:
 
 
 func _action_loop() -> bool:
-	return _current_tool == 4 or _current_tool == 1 or _current_tool == 2  # showel + axe + pickaxe loop their swing
+	# showel + axe + pickaxe loop their swing (harvest/dig channel actions).
+	# The hammer is a single swing; building loops it manually in _on_animation_finished.
+	return _current_tool == 4 or _current_tool == 1 or _current_tool == 2
 
 
 func _action_frame_count() -> int:
@@ -475,61 +510,117 @@ func _update_nearby_water() -> void:
 		_water_dir = Vector2.ZERO
 
 
-# ------------------------------------------------------------------ build mode
+# ------------------------------------------------------------------ house placement
 func _get_build_manager() -> Node:
 	return get_tree().get_first_node_in_group("build")
 
 
-func _set_build_mode(on: bool) -> void:
-	_build_mode = on
+func _set_place_mode(on: bool) -> void:
+	# House placement only makes sense while the hammer (tool 3) is equipped.
+	if on and _current_tool != 3:
+		return
+	_placing = on
 	if _ghost == null:
-		_ghost = Sprite2D.new()
-		_ghost.centered = true
-		_ghost.modulate = Color(1, 1, 1, 0.5)
-		_ghost.z_index = 100
-		add_child(_ghost)
+		_setup_ghost()
 	_ghost.visible = on
 	if on:
 		_cancel_harvest()
 		_channeling = false
-		_build_layer = -1
-		_build_tile = 10
-		_build_flip_h = false
-		_build_flip_v = false
-		_rotation_mode = false
+		_cancel_building()  # entering placement mode abandons the current build
+		_refresh_ghost()
 
 
-func _effective_build_layer(bm: Node, grid: Vector2i) -> int:
-	## Auto-stack when _build_layer is -1: on an occupied cell place one above the
-	## tallest block here; on an empty cell match the tallest adjacent stack
-	## (roofs, bridges). A non-negative _build_layer is an explicit scroll override.
-	if _build_layer >= 0:
-		return _build_layer
-	var own_top: int = bm.top_layer_at(grid)
-	if own_top >= 0:
-		return own_top + 1
-	return maxi(0, bm.neighbor_top_layer_at(grid))
+func _setup_ghost() -> void:
+	_ghost = Node2D.new()
+	_ghost.name = "HouseGhost"
+	_ghost.z_index = 100
+	add_child(_ghost)
+	var sprite := Sprite2D.new()
+	sprite.name = "Sprite"
+	sprite.centered = false
+	sprite.modulate = Color(1, 1, 1, 0.5)  # 50% opacity preview
+	_ghost.add_child(sprite)
 
 
-func _update_build_ghost() -> void:
-	if _ghost == null or not _build_mode:
-		return
+func _refresh_ghost() -> void:
+	# Configure the ghost from the finished (4-stage) house image so the preview
+	# matches what will eventually be built (same texture, scale and base anchor).
 	var bm := _get_build_manager()
-	if bm == null:
+	if bm == null or _ghost == null:
 		return
-	_ghost.texture = bm.get_block_texture(_build_tile)
-	_ghost.flip_h = _build_flip_h
-	_ghost.flip_v = _build_flip_v
-	var grid: Vector2i = bm.grid_coords(get_global_mouse_position())
-	_ghost.global_position = bm.block_sprite_pos(grid, _effective_build_layer(bm, grid))
+	var final_stage: int = bm.get_stage_count() - 1
+	var sprite: Sprite2D = _ghost.get_node("Sprite")
+	sprite.texture = bm.stage_texture(final_stage)
+	var s: float = bm.stage_scale(final_stage)
+	sprite.scale = Vector2(s, s)
+	sprite.position = bm.stage_offset(final_stage)
 
 
-func _place_build_block() -> void:
-	var bm := _get_build_manager()
-	if bm == null:
+func _update_ghost() -> void:
+	if _ghost == null or not _placing:
 		return
-	var grid: Vector2i = bm.grid_coords(get_global_mouse_position())
-	bm.place_block(get_global_mouse_position(), _effective_build_layer(bm, grid), _build_tile, _build_flip_h, _build_flip_v)
+	_ghost.global_position = get_global_mouse_position()
+
+
+func _place_house() -> void:
+	var pos := get_global_mouse_position()
+	var world := get_parent()
+	if world and world.has_method("is_in_bounds") and not world.is_in_bounds(pos):
+		return
+	if world == null or not world.has_method("request_place_house"):
+		return
+	var house: Node2D = world.request_place_house(pos)
+	if house == null:
+		return
+	_set_place_mode(false)
+	_cancel_harvest()
+	_channeling = false
+	_attacking = false      # clear any in-progress swing so it can't block the walk
+	_attack_cooldown = 0.0
+	_building_house = house
+	_walk_to(pos)  # walk over, then start hammering once next to it
+
+
+func _cancel_building() -> void:
+	## Stop hammering (and tell remote peers) and drop the current house reference.
+	if _hammering:
+		_hammering = false
+		_sync_build_stop()
+	_attacking = false   # clear any stuck swing so movement is never blocked
+	_building_house = null
+
+
+func _sync_build_start() -> void:
+	if multiplayer.multiplayer_peer == null or multiplayer.get_peers().size() == 0:
+		return
+	var world := get_parent()
+	if world and world.has_method("recv_build_start"):
+		var pid := name.to_int()
+		if NetworkManager.is_server:
+			world._broadcast_build_start.rpc(pid, _facing_dir)
+		else:
+			world.recv_build_start.rpc_id(1, pid, _facing_dir)
+
+
+func _sync_build_stop() -> void:
+	if multiplayer.multiplayer_peer == null or multiplayer.get_peers().size() == 0:
+		return
+	var world := get_parent()
+	if world and world.has_method("recv_build_stop"):
+		var pid := name.to_int()
+		if NetworkManager.is_server:
+			world._broadcast_build_stop.rpc(pid)
+		else:
+			world.recv_build_stop.rpc_id(1, pid)
+
+
+func set_remote_building(building: bool, facing: int = -1) -> void:
+	## Remote-only: shows this player hammering (looping) or returns them to idle.
+	if facing >= 0:
+		_facing_dir = facing
+	_remote_building = building
+	if not building:
+		_play_anim(ANIM_IDLE[_facing_dir])
 
 
 func _spawn_float_text(text: String, color: Color) -> void:
@@ -774,7 +865,9 @@ func _physics_process(delta: float) -> void:
 	if multiplayer.multiplayer_peer != null and not is_multiplayer_authority():
 		# Remote player — render the interpolated position from the snapshot buffer.
 		global_position = _interpolate_position()
-		if _remote_vel.length_squared() > 25.0:
+		if _remote_building:
+			_play_anim(ANIM_ATTACK[_facing_dir])
+		elif _remote_vel.length_squared() > 25.0:
 			_play_anim(ANIM_WALK[(_facing_dir + WALK_ROW_OFFSET) % DIR_COUNT])
 		else:
 			_play_anim(ANIM_IDLE[_facing_dir])
@@ -793,8 +886,29 @@ func _physics_process(delta: float) -> void:
 
 	_update_nearby_resource()
 	_update_nearby_water()
-	if _build_mode:
-		_update_build_ghost()
+	if _placing:
+		_update_ghost()
+
+	# Building: walk to the placed house, then stand beside it and hammer.
+	if is_instance_valid(_building_house):
+		var house: Node2D = _building_house
+		if house.is_built() or input != Vector2.ZERO:
+			# Finished, or the player moved away — stop hammering and abandon the build.
+			_cancel_building()
+		elif global_position.distance_to(house.global_position) <= BUILD_RANGE:
+			# Arrived — stand still, face the house and hammer while it constructs.
+			velocity = Vector2.ZERO
+			_path.clear()
+			_target = global_position
+			var to_house: Vector2 = house.global_position - global_position
+			if to_house.length_squared() > 1.0:
+				_facing_dir = _get_dir_index(to_house)
+			if not _hammering:
+				_hammering = true
+				_sync_build_start()
+			_play_anim(ANIM_ATTACK[_facing_dir])
+			return
+		# else: still walking there — fall through to the normal movement below.
 
 	# While channeling (digging/fishing/watering/harvesting), stand still until movement interrupts.
 	if _channeling:
@@ -939,6 +1053,11 @@ func _is_click_on_minimap(screen_pos: Vector2) -> bool:
 
 func move_to(world_pos: Vector2) -> void:
 	_cancel_harvest()  # moving interrupts any sustained action (harvesting included)
+	_cancel_building()  # moving away abandons the current build
+	_walk_to(world_pos)
+
+
+func _walk_to(world_pos: Vector2) -> void:
 	_target = world_pos
 	_target_set = true
 	_path.clear()
@@ -960,41 +1079,24 @@ func _on_path_ready(path: Array) -> void:
 func _input(event: InputEvent) -> void:
 	if multiplayer.multiplayer_peer != null and not is_multiplayer_authority():
 		return
-	# Tool selection: number keys 1-9, and B to toggle build mode.
+	# Tool selection: number keys 1-9, and B to toggle house placement.
 	if event is InputEventKey and event.pressed and not event.echo:
 		if not _is_typing():
 			if event.keycode >= KEY_1 and event.keycode <= KEY_9:
 				_set_tool(event.keycode - KEY_2)
 			elif event.keycode == KEY_B:
-				_set_build_mode(not _build_mode)
-			elif _build_mode and event.keycode == KEY_R:
-				_rotation_mode = not _rotation_mode
-			elif _build_mode and _rotation_mode:
-				match event.keycode:
-					KEY_LEFT, KEY_RIGHT:
-						_build_flip_h = not _build_flip_h
-					KEY_UP, KEY_DOWN:
-						_build_flip_v = not _build_flip_v
-	# Build mode: scroll = layer, left-click = place, right-click = change block type.
-	if _build_mode and event is InputEventMouseButton:
-		# Scroll wheel is a momentary event and can report `pressed == false` on
-		# some platforms, so act on button_index alone; clicks below still gate on pressed.
-		match event.button_index:
-			MOUSE_BUTTON_WHEEL_UP:
-				_build_layer += 1
-				return
-			MOUSE_BUTTON_WHEEL_DOWN:
-				_build_layer = maxi(-1, _build_layer - 1)
-				return
-		if event.pressed:
-			match event.button_index:
-				MOUSE_BUTTON_LEFT:
-					if not _is_typing():
-						_place_build_block()
-					return
-				MOUSE_BUTTON_RIGHT:
-					_build_tile = (_build_tile + 1) % 60  # cycle the 60 cube tiles
-					return
+				# B toggles house placement, but only while the hammer is equipped.
+				if _current_tool == 3:
+					_set_place_mode(not _placing)
+	# House placement: left-click places the house, right-click cancels.
+	if _placing and event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if not _is_typing():
+				_place_house()
+			return
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			_set_place_mode(false)
+			return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		if not _is_typing():
 			_start_attack()
