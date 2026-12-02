@@ -37,6 +37,7 @@ var _gc: int = 0
 var _gr: int = 0
 var _prects: Array = []        # inflated obstacle rects for the grid
 var _water_fine: PackedByteArray = PackedByteArray()  # 0=land, 1=water (fine resolution)
+var _water_mask: PackedByteArray = PackedByteArray()  # low-res water mask from the island generator
 var _water_w: int = 0
 var _water_h: int = 0
 var _water_dist: PackedFloat32Array = PackedFloat32Array()  # distance-to-water field (DIST_RES cells)
@@ -152,10 +153,16 @@ func _generate_island_image() -> Image:
 	# The old painted map supplies the terrain colour; the generated island
 	# supplies the (organic) shape. Its rhombus coastline is discarded.
 	var base: Image = _load_image(TILE_DIR + "/background.png")
-	var img: Image = ISLAND_GEN.generate_island_image(MAP_WIDTH, MAP_HEIGHT, seed, base)
+	# gen_scale matches WATER_RES, so the returned water mask is already at the
+	# exact resolution the world's is_water() needs.
+	var gen_scale := 1.0 / WATER_RES
+	var result: Dictionary = ISLAND_GEN.generate_island_image(MAP_WIDTH, MAP_HEIGHT, seed, base, 1.0, gen_scale)
+	var img: Image = result.get("image")
+	_water_mask = result.get("water_mask", PackedByteArray())
 	if img == null:
 		push_warning("[World] Island generation failed — falling back to baked PNG")
 		img = _load_image(TILE_DIR + "/background.png")
+		_water_mask = PackedByteArray()
 	# Minimap thumbnail = the actual island, downscaled, so it matches the world
 	# exactly (transparent ocean renders blue via the minimap water shader).
 	_minimap_image = img.duplicate()
@@ -420,6 +427,7 @@ func _load_image(path: String) -> Image:
 
 # Build the walkable grid once (obstacles are static, so this never changes).
 func _build_navigation() -> void:
+	var t0 := Time.get_ticks_msec()
 	_gc = ceili(_map_bounds.size.x / CELL)
 	_gr = ceili(_map_bounds.size.y / CELL)
 	_astar_grid = AStarGrid2D.new()
@@ -450,22 +458,34 @@ func _build_navigation() -> void:
 	# Finer-resolution water mask so the map edge reads as water, not land.
 	_water_w = ceili(_map_bounds.size.x / WATER_RES)
 	_water_h = ceili(_map_bounds.size.y / WATER_RES)
-	_water_fine.resize(_water_w * _water_h)
-	for fy in _water_h:
-		for fx in _water_w:
-			var px := fx * WATER_RES + WATER_RES / 2
-			var py := fy * WATER_RES + WATER_RES / 2
-			var w := 0
-			if _bg_image and px < _bg_image.get_width() and py < _bg_image.get_height():
-				if _bg_image.get_pixel(px, py).a < 0.1:
-					w = 1
-			_water_fine[fy * _water_w + fx] = w
+	if _water_mask.size() > 0:
+		# The island generator already produced this mask at gen_scale == 1/WATER_RES,
+		# so its row width matches _water_w exactly. Copy it in and mark any cells
+		# past the generated height (the map height isn't a whole multiple of
+		# WATER_RES) as water.
+		_water_fine = _water_mask.duplicate()
+		if _water_fine.size() < _water_w * _water_h:
+			_water_fine.resize(_water_w * _water_h)
+			for i in range(_water_mask.size(), _water_fine.size()):
+				_water_fine[i] = 1
+	else:
+		# Fallback: re-sample the full-res image (only used if generation failed).
+		_water_fine.resize(_water_w * _water_h)
+		for fy in _water_h:
+			for fx in _water_w:
+				var px := fx * WATER_RES + WATER_RES / 2
+				var py := fy * WATER_RES + WATER_RES / 2
+				var w := 0
+				if _bg_image and px < _bg_image.get_width() and py < _bg_image.get_height():
+					if _bg_image.get_pixel(px, py).a < 0.1:
+						w = 1
+				_water_fine[fy * _water_w + fx] = w
 
 	_build_water_distance()
 	_build_shore_distance()
 
 	_nav_ready = true
-	print("[Nav] ", _gc, "x", _gr, " grid, ", _prects.size(), " obstacles")
+	print("[Nav] ", _gc, "x", _gr, " grid, ", _prects.size(), " obstacles (", Time.get_ticks_msec() - t0, " ms)")
 
 
 # Build a distance-to-water field (DIST_RES px/cell) via a two-pass chamfer transform.

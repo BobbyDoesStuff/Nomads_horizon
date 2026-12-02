@@ -15,9 +15,9 @@ extends RefCounted
 ## client, so only the seed has to be shared — the key property for supporting
 ## ~1000 player-owned islands without baking any images.
 ##
-## Output is an RGBA Image:
-##   - alpha 0   = ocean  (the water shader draws animated water here)
-##   - alpha 255 = land
+## Returns a Dictionary:
+##   - "image":      RGBA Image (alpha 0 = ocean, 255 = land)
+##   - "water_mask": PackedByteArray at gen resolution (1 = water, 0 = land)
 ##
 ## When `base_texture` is supplied (the old painted map), the interior samples
 ## its colour, zoomed in by `base_scale` so it fills the whole island (the new
@@ -35,7 +35,7 @@ static func generate_island_image(
 		base_scale: float = 1.0,
 		gen_scale: float = 0.25,
 		radius_x: float = 2400.0, radius_y: float = 1400.0,
-		coast_amplitude: float = 0.28) -> Image:
+		coast_amplitude: float = 0.28) -> Dictionary:
 	var noise := FastNoiseLite.new()
 	noise.seed = p_seed
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
@@ -51,6 +51,12 @@ static func generate_island_image(
 	var gw := maxi(1, int(width * gen_scale))
 	var gh := maxi(1, int(height * gen_scale))
 	var img := Image.create(gw, gh, false, Image.FORMAT_RGBA8)
+
+	# Water mask at generation resolution: 1 = water, 0 = land. Built in the same
+	# loop so the world doesn't re-sample the upscaled image pixel-by-pixel later.
+	var mask := PackedByteArray()
+	mask.resize(gw * gh)
+	mask.fill(1)
 
 	var cx := width / 2.0
 	var cy := height / 2.0
@@ -88,11 +94,12 @@ static func generate_island_image(
 							col = bcol
 							col.a = 1.0
 				img.set_pixel(gx, gy, col)
+				mask[gy * gw + gx] = 0
 			# else: leave transparent (ocean)
 
 	if gw != width or gh != height:
 		img.resize(width, height, Image.INTERPOLATE_BILINEAR)
-	return img
+	return { "image": img, "water_mask": mask }
 
 
 static func _land_color(n: float) -> Color:
