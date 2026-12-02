@@ -6,7 +6,7 @@ signal connection_failed()
 signal chat_received(sender_id: int, message: String)
 
 const DEFAULT_PORT := 27015
-const MAX_PLAYERS   := 64
+const MAX_PLAYERS   := 256
 
 var is_server: bool = false
 var is_dedicated_server: bool = false   # true only for server_main.tscn (headless authoritative server)

@@ -120,6 +120,11 @@ func _ready() -> void:
 	stamina = max_stamina
 	health = max_health
 
+	# Headless dedicated server: never renders, so skip the ~85 MB of sprite
+	# sheets and every other visual. Only the logical state above is needed.
+	if NetworkManager.is_dedicated_server:
+		return
+
 	_setup_sprite_frames()
 	_setup_name_label()
 	_setup_chat_bubble()

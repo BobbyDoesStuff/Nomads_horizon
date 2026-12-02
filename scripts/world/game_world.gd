@@ -56,6 +56,9 @@ var _cached: bool = false      # whether this run's island came from the disk ca
 var _loading: CanvasLayer = null
 var _loading_label: Label = null
 var _loading_bar: ProgressBar = null
+var _bench_in: int = 0     # position updates received (benchmark)
+var _bench_out: int = 0    # position broadcasts sent (benchmark)
+var _bench_log: float = 0.0
 
 
 func _ready() -> void:
@@ -96,6 +99,17 @@ func _server_health_tick(delta: float) -> void:
 				var pid := child.name.to_int()
 				for other_id in _nearby_peers(pid):
 					_broadcast_health.rpc_id(other_id, pid, child.health)
+
+	# Benchmark logging (only when BENCH env var is set).
+	if OS.get_environment("BENCH") != "":
+		_bench_log += delta
+		if _bench_log >= 5.0:
+			var ratio := float(_bench_out) / maxf(1.0, float(_bench_in))
+			print("[BENCH] peers=%d  in=%.0f/s  out=%.0f/s  out/in=%.2f" % [
+				multiplayer.get_peers().size(), _bench_in / _bench_log, _bench_out / _bench_log, ratio])
+			_bench_in = 0
+			_bench_out = 0
+			_bench_log = 0.0
 
 
 # ------------------------------------------------------------------ loading screen
@@ -989,12 +1003,14 @@ func _nearby_peers(peer_id: int) -> Array:
 func _broadcast_position_nearby(peer_id: int, pos: Vector2, vel: Vector2, facing: int) -> void:
 	for other_id in _nearby_peers(peer_id):
 		_broadcast_position.rpc_id(other_id, peer_id, pos, vel, facing)
+		_bench_out += 1
 
 
 @rpc("any_peer", "call_remote", "unreliable")
 func recv_position(peer_id: int, pos: Vector2, vel: Vector2, facing: int = 0) -> void:
 	if not NetworkManager.is_server:
 		return
+	_bench_in += 1
 	var p := get_node_or_null(str(peer_id))
 	if p:
 		p.add_snapshot(pos)
