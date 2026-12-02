@@ -1089,10 +1089,9 @@ func _process_raft_riding(delta: float) -> void:
 		var idx := _get_dir_index(input)
 		if idx >= 0:
 			_facing_dir = idx
-			_play_anim(ANIM_WALK[(idx + WALK_ROW_OFFSET) % DIR_COUNT])
 		_raft.try_move(input * RAFT_SPEED * delta)
-	else:
-		_play_anim(ANIM_IDLE[_facing_dir])
+	# Stay still (idle) on the raft, just face the travel direction.
+	_play_anim(ANIM_IDLE[_facing_dir])
 	# Sit the player on the raft.
 	global_position = _raft.global_position
 
