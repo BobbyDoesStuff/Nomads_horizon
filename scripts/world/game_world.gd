@@ -12,6 +12,8 @@ const SQRT2 := 1.41421356237
 const MAP_WIDTH := 7000
 const MAP_HEIGHT := 4083
 const ISLAND_SEED_DEFAULT := 12345
+const WORLD_CACHE_VERSION := 1
+const WORLD_CACHE_DIR := "user://world_cache"
 const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
 const RIPPLE_SCRIPT := preload("res://scripts/effects/ripple.gd")
 const RESOURCE_SCRIPT := preload("res://scripts/world/resource_node.gd")
@@ -38,6 +40,7 @@ var _gr: int = 0
 var _prects: Array = []        # inflated obstacle rects for the grid
 var _water_fine: PackedByteArray = PackedByteArray()  # 0=land, 1=water (fine resolution)
 var _water_mask: PackedByteArray = PackedByteArray()  # low-res water mask from the island generator
+var _low_res_image:  Image     = null   # pre-upscale island image, saved to the disk cache
 var _water_w: int = 0
 var _water_h: int = 0
 var _water_dist: PackedFloat32Array = PackedFloat32Array()  # distance-to-water field (DIST_RES cells)
@@ -48,12 +51,19 @@ var _dist_h: int = 0
 var _water_mat: ShaderMaterial = null
 var _nav_ready: bool = false
 var _house_seq: int = 0        # per-peer counter for unique house ids
+var _cached: bool = false      # whether this run's island came from the disk cache
+var _loading: CanvasLayer = null
+var _loading_label: Label = null
+var _loading_bar: ProgressBar = null
 
 
 func _ready() -> void:
 	y_sort_enabled = true   # draw by Y position — lower = behind, higher = in front
-	_setup_map()
+	_set_loading("Preparing world...", 0.0)
+	await get_tree().process_frame
+	await _setup_map_async()
 	_setup_hud()
+	_hide_loading()
 
 	await get_tree().process_frame
 	_spawn_my_player()
@@ -85,12 +95,98 @@ func _server_health_tick(delta: float) -> void:
 				_broadcast_health.rpc(child.name.to_int(), child.health)
 
 
+# ------------------------------------------------------------------ loading screen
+func _make_loading_screen() -> void:
+	_loading = CanvasLayer.new()
+	_loading.name = "LoadingScreen"
+	_loading.layer = 100
+	add_child(_loading)
+
+	var root := Control.new()
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_loading.add_child(root)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.03, 0.06, 0.92)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.add_child(center)
+
+	var vbox := VBoxContainer.new()
+	vbox.custom_minimum_size = Vector2(380, 0)
+	vbox.add_theme_constant_override("separation", 14)
+	center.add_child(vbox)
+
+	_loading_label = Label.new()
+	_loading_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_loading_label.add_theme_font_size_override("font_size", 20)
+	_loading_label.add_theme_color_override("font_color", Color(0.9, 0.88, 0.82))
+	vbox.add_child(_loading_label)
+
+	_loading_bar = ProgressBar.new()
+	_loading_bar.min_value = 0.0
+	_loading_bar.max_value = 100.0
+	_loading_bar.show_percentage = false
+	_loading_bar.custom_minimum_size = Vector2(0, 14)
+	vbox.add_child(_loading_bar)
+
+
+func _set_loading(text: String, progress: float) -> void:
+	if _loading == null:
+		_make_loading_screen()
+	_loading_label.text = text
+	_loading_bar.value = progress * 100.0
+
+
+func _hide_loading() -> void:
+	if _loading:
+		_loading.queue_free()
+		_loading = null
+		_loading_label = null
+		_loading_bar = null
+
+
 # ------------------------------------------------------------------ map building
-func _setup_map() -> void:
-	# -- background island (walkable, no collision, NOT centered so world coords = pixel coords) --
-	_bg_image = _generate_island_image()  # uncompressed, for walkability sampling
+func _setup_map_async() -> void:
+	var t0 := Time.get_ticks_msec()
+
+	# Kick off island generation / cache-load on a worker thread.
+	_set_loading("Generating island...", 0.05)
+	await get_tree().process_frame
+	var island_task := WorkerThreadPool.add_task(_island_task)
+
+	# Place fixed-position objects on the main thread while the island generates.
+	_set_loading("Placing objects...", 0.35)
+	await get_tree().process_frame
+	_place_path("Muddy Road NWxSE A.png", Vector2(2500, 1500))
+	_place_path("Muddy Road NWxSE B.png", Vector2(4500, 2600))
+	_place_path("Muddy Road NExSW A.png", Vector2(4500, 1500))
+	_place_path("Muddy Road NExSW B.png", Vector2(2500, 2600))
+	_place_path("Muddy Road Xroad.png",    Vector2(3500, 2041))
+	_place_path("Muddy Road E Bend.png",   Vector2(5500, 2000))
+
+	_place_resource("flora/Dense Trees - size 2 - 2x2A.png", Vector2(2000, 1500), Vector2(200, 120), "Tree_0", "wood")
+	_place_resource("flora/Dense Trees - size 3 - 3x3A.png", Vector2(5000, 1400), Vector2(260, 160), "Tree_1", "wood")
+	_place_obstacle("flora/Dense Flora - size 1 - 2x2A.png", Vector2(4500, 2600), Vector2(160, 120))
+	_place_resource("flora/Dense Trees - size 2 - 2x2B.png", Vector2(2400, 2700), Vector2(200, 120), "Tree_2", "wood")
+	_place_resource("rocks/Rocky Cover - Size 1A.png", Vector2(3000, 900), Vector2(140, 100), "Rock_0", "stone")
+	_place_resource("rocks/Rocky Cover - Size 2A.png", Vector2(5200, 2200), Vector2(220, 140), "Rock_1", "stone")
+	_place_resource("rocks/Rocky Cover - Size 3A.png", Vector2(1800, 2400), Vector2(280, 180), "Rock_2", "stone")
+	_place_obstacle("infrastructure/Small Crates 1A.png",     Vector2(4000, 3200), Vector2(100, 60))
+	_place_obstacle("infrastructure/Tent A.a - Green.png",    Vector2(2800, 2000), Vector2(110, 80))
+	_place_obstacle("infrastructure/Sandbags E-W - Tan.png",  Vector2(4600, 1900), Vector2(130, 40))
+	_place_obstacle("infrastructure/Concrete Foundation A.png", Vector2(3500, 700), Vector2(180, 120))
+	_place_obstacle("structures/Prefab Building - Size 1A.png", Vector2(5400, 2000), Vector2(180, 130))
+	_place_obstacle("structures/Prefab Wall NW - 2x1 - Size 1.png", Vector2(1600, 2100), Vector2(160, 40))
+	_place_obstacle("structures/Rubble 2x2A.png",              Vector2(3700, 3400), Vector2(180, 140))
+	_setup_build()
+
+	# The island is needed from here on.
+	WorkerThreadPool.wait_for_task_completion(island_task)
 	if _bg_image:
-		_map_bounds = Rect2(0, 0, _bg_image.get_width(), _bg_image.get_height())
 		# Render the generated island as a single sprite (ocean is transparent,
 		# so the water shader fills it in below the alpha threshold).
 		var bg := Sprite2D.new()
@@ -103,53 +199,45 @@ func _setup_map() -> void:
 		_water_mat.set_shader_parameter("world_size", _map_bounds.size)
 		bg.material = _water_mat
 		add_child(bg)
-		print("[World] Island generated — ", _bg_image.get_width(), "x", _bg_image.get_height())
+		if _cached:
+			print("[World] Island loaded from cache — ", _bg_image.get_width(), "x", _bg_image.get_height())
+		else:
+			print("[World] Island generated — ", _bg_image.get_width(), "x", _bg_image.get_height())
 
-	# -- path tiles (walkable, no collision) — scattered across the map --
-	_place_path("Muddy Road NWxSE A.png", Vector2(2500, 1500))
-	_place_path("Muddy Road NWxSE B.png", Vector2(4500, 2600))
-	_place_path("Muddy Road NExSW A.png", Vector2(4500, 1500))
-	_place_path("Muddy Road NExSW B.png", Vector2(2500, 2600))
-	_place_path("Muddy Road Xroad.png",    Vector2(3500, 2041))
-	_place_path("Muddy Road E Bend.png",   Vector2(5500, 2000))
-
-	# -- obstacles (unwalkable, with collision) — dispersed across the map --
-	# Flora
-	_place_resource("flora/Dense Trees - size 2 - 2x2A.png", Vector2(2000, 1500), Vector2(200, 120), "Tree_0", "wood")
-	_place_resource("flora/Dense Trees - size 3 - 3x3A.png", Vector2(5000, 1400), Vector2(260, 160), "Tree_1", "wood")
-	_place_obstacle("flora/Dense Flora - size 1 - 2x2A.png", Vector2(4500, 2600), Vector2(160, 120))
-	_place_resource("flora/Dense Trees - size 2 - 2x2B.png", Vector2(2400, 2700), Vector2(200, 120), "Tree_2", "wood")
-
-	# Rocks
-	_place_resource("rocks/Rocky Cover - Size 1A.png", Vector2(3000, 900), Vector2(140, 100), "Rock_0", "stone")
-	_place_resource("rocks/Rocky Cover - Size 2A.png", Vector2(5200, 2200), Vector2(220, 140), "Rock_1", "stone")
-	_place_resource("rocks/Rocky Cover - Size 3A.png", Vector2(1800, 2400), Vector2(280, 180), "Rock_2", "stone")
-
-	# Infrastructure
-	_place_obstacle("infrastructure/Small Crates 1A.png",     Vector2(4000, 3200), Vector2(100, 60))
-	_place_obstacle("infrastructure/Tent A.a - Green.png",    Vector2(2800, 2000), Vector2(110, 80))
-	_place_obstacle("infrastructure/Sandbags E-W - Tan.png",  Vector2(4600, 1900), Vector2(130, 40))
-	_place_obstacle("infrastructure/Concrete Foundation A.png", Vector2(3500, 700), Vector2(180, 120))
-
-	# Structures
-	_place_obstacle("structures/Prefab Building - Size 1A.png", Vector2(5400, 2000), Vector2(180, 130))
-	_place_obstacle("structures/Prefab Wall NW - 2x1 - Size 1.png", Vector2(1600, 2100), Vector2(160, 40))
-	_place_obstacle("structures/Rubble 2x2A.png",              Vector2(3700, 3400), Vector2(180, 140))
-
+	_set_loading("Building navigation...", 0.8)
+	await get_tree().process_frame
 	_place_campfire()
-	_setup_build()
-
 	_build_navigation()
+	if not _cached:
+		_save_world_cache()
 	_place_raft()
 	_bg_image = null  # free the ~114 MB source image now that the grid is built
-	print("[World] Map built")
+	_low_res_image = null
+	_set_loading("Ready!", 1.0)
+	print("[World] Map built (", Time.get_ticks_msec() - t0, " ms)")
+
+
+func _island_task() -> void:
+	## Runs on a worker thread. Computes the island (or loads it from cache) into
+	## members. Pure image work only — never touches the scene tree.
+	_cached = _load_world_cache()
+	if not _cached:
+		_bg_image = _generate_island_image()
+	if _bg_image:
+		_map_bounds = Rect2(0, 0, _bg_image.get_width(), _bg_image.get_height())
+		# Minimap from the low-res island (same shape, avoids a 114 MB duplicate).
+		if _low_res_image:
+			_minimap_image = _low_res_image.duplicate()
+		else:
+			_minimap_image = _bg_image.duplicate()
+		_minimap_image.resize(256, 150, Image.INTERPOLATE_BILINEAR)
 
 
 func _generate_island_image() -> Image:
 	## Seed-based, deterministic island. 0 -> a fixed default so every peer and
 	## the server agree on the same map without any network exchange (like the
 	## baked PNG). A non-zero island_seed overrides it.
-	var seed := island_seed if island_seed != 0 else ISLAND_SEED_DEFAULT
+	var seed := _cache_seed()
 	# The old painted map supplies the terrain colour; the generated island
 	# supplies the (organic) shape. Its rhombus coastline is discarded.
 	var base: Image = _load_image(TILE_DIR + "/background.png")
@@ -158,16 +246,85 @@ func _generate_island_image() -> Image:
 	var gen_scale := 1.0 / WATER_RES
 	var result: Dictionary = ISLAND_GEN.generate_island_image(MAP_WIDTH, MAP_HEIGHT, seed, base, 1.0, gen_scale)
 	var img: Image = result.get("image")
+	_low_res_image = result.get("low_res_image")
 	_water_mask = result.get("water_mask", PackedByteArray())
 	if img == null:
 		push_warning("[World] Island generation failed — falling back to baked PNG")
 		img = _load_image(TILE_DIR + "/background.png")
+		_low_res_image = null
 		_water_mask = PackedByteArray()
-	# Minimap thumbnail = the actual island, downscaled, so it matches the world
-	# exactly (transparent ocean renders blue via the minimap water shader).
-	_minimap_image = img.duplicate()
-	_minimap_image.resize(256, 150, Image.INTERPOLATE_BILINEAR)
 	return img
+
+
+func _cache_seed() -> int:
+	return island_seed if island_seed != 0 else ISLAND_SEED_DEFAULT
+
+
+func _cache_path() -> String:
+	return "%s/seed_%d_%dx%d.bin" % [WORLD_CACHE_DIR, _cache_seed(), MAP_WIDTH, MAP_HEIGHT]
+
+
+func _load_world_cache() -> bool:
+	## Rebuild the island + nav fields from a previous run instead of recomputing.
+	var f := FileAccess.open(_cache_path(), FileAccess.READ)
+	if f == null:
+		return false
+	var data: Variant = f.get_var()
+	f.close()
+	if typeof(data) != TYPE_DICTIONARY:
+		return false
+	var d: Dictionary = data
+	if d.get("version") != WORLD_CACHE_VERSION or d.get("seed") != _cache_seed() \
+			or d.get("width") != MAP_WIDTH or d.get("height") != MAP_HEIGHT:
+		return false
+	var png: PackedByteArray = d.get("low_res_png", PackedByteArray())
+	var mask: PackedByteArray = d.get("water_mask", PackedByteArray())
+	var wdist: PackedFloat32Array = d.get("water_dist", PackedFloat32Array())
+	var sdist: PackedFloat32Array = d.get("shore_dist", PackedFloat32Array())
+	if png.is_empty() or mask.is_empty() or wdist.is_empty() or sdist.is_empty():
+		return false
+	var low := Image.new()
+	if low.load_png_from_buffer(png) != OK:
+		return false
+	_low_res_image = low.duplicate()  # keep the low-res copy for the minimap
+	low.resize(MAP_WIDTH, MAP_HEIGHT, Image.INTERPOLATE_BILINEAR)
+	# Commit only once everything has validated.
+	_bg_image = low
+	_water_mask = mask
+	_water_dist = wdist
+	_shore_dist = sdist
+	_shore_max = d.get("shore_max", 1.0)
+	_dist_w = d.get("dist_w", 0)
+	_dist_h = d.get("dist_h", 0)
+	return true
+
+
+func _save_world_cache() -> void:
+	## Persist the deterministic generation outputs so later launches skip the
+	## island noise loop and the two distance-field passes.
+	if _low_res_image == null or _water_mask.is_empty() or _water_dist.is_empty():
+		return
+	DirAccess.make_dir_recursive_absolute(WORLD_CACHE_DIR)
+	var data := {
+		"version": WORLD_CACHE_VERSION,
+		"seed": _cache_seed(),
+		"width": MAP_WIDTH,
+		"height": MAP_HEIGHT,
+		"low_res_png": _low_res_image.save_png_to_buffer(),
+		"water_mask": _water_mask,
+		"water_dist": _water_dist,
+		"shore_dist": _shore_dist,
+		"shore_max": _shore_max,
+		"dist_w": _dist_w,
+		"dist_h": _dist_h,
+	}
+	var f := FileAccess.open(_cache_path(), FileAccess.WRITE)
+	if f == null:
+		push_warning("[World] Could not write world cache: %s" % _cache_path())
+		return
+	f.store_var(data)
+	f.close()
+	print("[World] Cached world to ", _cache_path())
 
 
 func get_map_size() -> Vector2:
@@ -389,14 +546,22 @@ func _broadcast_tool(peer_id: int, tool: int) -> void:
 
 
 func _add_collision_polygon(body: StaticBody2D, img: Image, fallback_size: Vector2) -> void:
-	# Build a collision outline from the sprite's opaque pixels.
+	# Build a collision outline from the sprite's opaque pixels. Read raw RGBA8
+	# bytes in one call instead of per-pixel get_pixel (alpha is every 4th byte).
 	var points := PackedVector2Array()
 	var w := img.get_width()
 	var h := img.get_height()
-	for y in range(0, h, 4):
-		for x in range(0, w, 4):
-			if img.get_pixel(x, y).a > 0.1:
-				points.append(Vector2(x - w / 2.0, y - h))
+	var data := img.get_data()
+	if img.get_format() == Image.FORMAT_RGBA8:
+		for y in range(0, h, 4):
+			for x in range(0, w, 4):
+				if data[(y * w + x) * 4 + 3] > 25:  # alpha > ~0.1
+					points.append(Vector2(x - w / 2.0, y - h))
+	else:
+		for y in range(0, h, 4):
+			for x in range(0, w, 4):
+				if img.get_pixel(x, y).a > 0.1:
+					points.append(Vector2(x - w / 2.0, y - h))
 	if points.size() < 3:
 		# Fallback rectangle.
 		var shape := CollisionShape2D.new()
@@ -428,6 +593,41 @@ func _load_image(path: String) -> Image:
 # Build the walkable grid once (obstacles are static, so this never changes).
 func _build_navigation() -> void:
 	var t0 := Time.get_ticks_msec()
+
+	# Finer-resolution water mask so the map edge reads as water, not land.
+	# Built first so the distance-field worker can start while the A* grid builds.
+	_water_w = ceili(_map_bounds.size.x / WATER_RES)
+	_water_h = ceili(_map_bounds.size.y / WATER_RES)
+	if _water_mask.size() > 0:
+		# The island generator already produced this mask at gen_scale == 1/WATER_RES,
+		# so its row width matches _water_w exactly. Copy it in and mark any cells
+		# past the generated height (the map height isn't a whole multiple of
+		# WATER_RES) as water.
+		_water_fine = _water_mask.duplicate()
+		if _water_fine.size() < _water_w * _water_h:
+			_water_fine.resize(_water_w * _water_h)
+			for i in range(_water_mask.size(), _water_fine.size()):
+				_water_fine[i] = 1
+	else:
+		# Fallback: re-sample the full-res image (only used if generation failed).
+		_water_fine.resize(_water_w * _water_h)
+		for fy in _water_h:
+			for fx in _water_w:
+				var px := fx * WATER_RES + WATER_RES / 2
+				var py := fy * WATER_RES + WATER_RES / 2
+				var w := 0
+				if _bg_image and px < _bg_image.get_width() and py < _bg_image.get_height():
+					if _bg_image.get_pixel(px, py).a < 0.1:
+						w = 1
+				_water_fine[fy * _water_w + fx] = w
+
+	# Distance fields are pure (they only touch the _water_*/_shore_* members),
+	# so on a cache miss run them on a worker while the A* grid builds below.
+	var dist_task := -1
+	if _water_dist.is_empty():
+		dist_task = WorkerThreadPool.add_task(_build_distance_fields)
+
+	# Walkable A* grid (main thread, overlaps with the distance fields).
 	_gc = ceili(_map_bounds.size.x / CELL)
 	_gr = ceili(_map_bounds.size.y / CELL)
 	_astar_grid = AStarGrid2D.new()
@@ -455,37 +655,16 @@ func _build_navigation() -> void:
 			if solid:
 				_astar_grid.set_point_solid(Vector2i(gx, gy), true)
 
-	# Finer-resolution water mask so the map edge reads as water, not land.
-	_water_w = ceili(_map_bounds.size.x / WATER_RES)
-	_water_h = ceili(_map_bounds.size.y / WATER_RES)
-	if _water_mask.size() > 0:
-		# The island generator already produced this mask at gen_scale == 1/WATER_RES,
-		# so its row width matches _water_w exactly. Copy it in and mark any cells
-		# past the generated height (the map height isn't a whole multiple of
-		# WATER_RES) as water.
-		_water_fine = _water_mask.duplicate()
-		if _water_fine.size() < _water_w * _water_h:
-			_water_fine.resize(_water_w * _water_h)
-			for i in range(_water_mask.size(), _water_fine.size()):
-				_water_fine[i] = 1
-	else:
-		# Fallback: re-sample the full-res image (only used if generation failed).
-		_water_fine.resize(_water_w * _water_h)
-		for fy in _water_h:
-			for fx in _water_w:
-				var px := fx * WATER_RES + WATER_RES / 2
-				var py := fy * WATER_RES + WATER_RES / 2
-				var w := 0
-				if _bg_image and px < _bg_image.get_width() and py < _bg_image.get_height():
-					if _bg_image.get_pixel(px, py).a < 0.1:
-						w = 1
-				_water_fine[fy * _water_w + fx] = w
-
-	_build_water_distance()
-	_build_shore_distance()
+	if dist_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(dist_task)
 
 	_nav_ready = true
 	print("[Nav] ", _gc, "x", _gr, " grid, ", _prects.size(), " obstacles (", Time.get_ticks_msec() - t0, " ms)")
+
+
+func _build_distance_fields() -> void:
+	_build_water_distance()
+	_build_shore_distance()
 
 
 # Build a distance-to-water field (DIST_RES px/cell) via a two-pass chamfer transform.

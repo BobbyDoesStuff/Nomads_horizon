@@ -205,10 +205,17 @@ func _add_collision(img: Image, fallback_size: Vector2) -> void:
 	var points := PackedVector2Array()
 	var w := img.get_width()
 	var h := img.get_height()
-	for y in range(0, h, 4):
-		for x in range(0, w, 4):
-			if img.get_pixel(x, y).a > 0.1:
-				points.append(Vector2(x - w / 2.0, y - h))
+	var data := img.get_data()
+	if img.get_format() == Image.FORMAT_RGBA8:
+		for y in range(0, h, 4):
+			for x in range(0, w, 4):
+				if data[(y * w + x) * 4 + 3] > 25:  # alpha > ~0.1
+					points.append(Vector2(x - w / 2.0, y - h))
+	else:
+		for y in range(0, h, 4):
+			for x in range(0, w, 4):
+				if img.get_pixel(x, y).a > 0.1:
+					points.append(Vector2(x - w / 2.0, y - h))
 	if points.size() < 3:
 		var shape := CollisionShape2D.new()
 		shape.shape = RectangleShape2D.new()

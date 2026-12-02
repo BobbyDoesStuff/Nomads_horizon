@@ -20,6 +20,8 @@ var _remote_dots:  Dictionary    = {}    # peer_id → ColorRect
 var _map_size:     Vector2       = Vector2.ZERO
 var _hotbar_styles: Array = []
 var _last_tool:     int   = -2
+var _players_cache: Array = []
+var _players_timer: float = 1.0   # start high so the first frame refreshes immediately
 
 
 func _ready() -> void:
@@ -146,7 +148,12 @@ func _build_minimap() -> void:
 	_minimap.add_child(border)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	# Cache the player list instead of re-scanning the group every frame.
+	_players_timer += delta
+	if _players_timer >= 0.25:
+		_players_timer = 0.0
+		_players_cache = get_tree().get_nodes_in_group("players")
 	# Update stamina bar from the local player.
 	var local := _get_local_player()
 	if local:
@@ -168,7 +175,7 @@ func _process(_delta: float) -> void:
 	var sy: float = _minimap.size.y / _map_size.y
 	var seen_ids: Array = []
 
-	for node in get_tree().get_nodes_in_group("players"):
+	for node in _players_cache:
 		if not (node is CharacterBody2D):
 			continue
 		var pid: int = node.name.to_int()
@@ -206,7 +213,7 @@ func _make_remote_dot() -> ColorRect:
 
 
 func _get_local_player() -> CharacterBody2D:
-	for node in get_tree().get_nodes_in_group("players"):
+	for node in _players_cache:
 		if node is CharacterBody2D and (multiplayer.multiplayer_peer == null or node.is_multiplayer_authority()):
 			return node
 	return null

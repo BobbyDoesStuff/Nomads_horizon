@@ -97,9 +97,10 @@ static func generate_island_image(
 				mask[gy * gw + gx] = 0
 			# else: leave transparent (ocean)
 
+	var low_res := img.duplicate()  # pre-upscale copy, saved to the disk cache
 	if gw != width or gh != height:
 		img.resize(width, height, Image.INTERPOLATE_BILINEAR)
-	return { "image": img, "water_mask": mask }
+	return { "image": img, "low_res_image": low_res, "water_mask": mask }
 
 
 static func _land_color(n: float) -> Color:
