@@ -19,13 +19,14 @@ func _ready() -> void:
 	print("=".repeat(50))
 
 	# Start the server
+	NetworkManager.is_dedicated_server = true
 	NetworkManager.host_server(server_port)
 
 	# Switch to game world — world generation happens automatically
 	# on the server when game_world.tscn loads (see WorldGenerator).
-	GameManager.switch_to_game_world()
-	# In headless mode the TileMapLayer won't render, but the logical
-	# world state (continents, cities, etc.) is what the server needs.
+	# Deferred: change_scene_to_file can't run while _ready is still building
+	# the tree (raises "parent node is busy" otherwise).
+	GameManager.switch_to_game_world.call_deferred()
 
 	# Economy tick timer
 	var eco_timer := Timer.new()

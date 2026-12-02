@@ -9,6 +9,7 @@ const DEFAULT_PORT := 27015
 const MAX_PLAYERS   := 64
 
 var is_server: bool = false
+var is_dedicated_server: bool = false   # true only for server_main.tscn (headless authoritative server)
 var player_id: int  = 0
 var peer: ENetMultiplayerPeer = null
 

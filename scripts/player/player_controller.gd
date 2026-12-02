@@ -1051,7 +1051,7 @@ func _physics_process(delta: float) -> void:
 		_sync_timer = 0.0
 		if world and world.has_method("recv_position"):
 			if NetworkManager.is_server:
-				world._broadcast_position.rpc(name.to_int(), global_position, velocity, _facing_dir)
+				world._broadcast_position_nearby(name.to_int(), global_position, velocity, _facing_dir)
 			else:
 				world.recv_position.rpc_id(1, multiplayer.get_unique_id(), global_position, velocity, _facing_dir)
 

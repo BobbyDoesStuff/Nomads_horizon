@@ -14,6 +14,7 @@ const MAP_HEIGHT := 4083
 const ISLAND_SEED_DEFAULT := 12345
 const WORLD_CACHE_VERSION := 1
 const WORLD_CACHE_DIR := "user://world_cache"
+const INTEREST_RADIUS := 2000.0   # world px — only peers within this range get per-player updates
 const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
 const RIPPLE_SCRIPT := preload("res://scripts/effects/ripple.gd")
 const RESOURCE_SCRIPT := preload("res://scripts/world/resource_node.gd")
@@ -92,7 +93,9 @@ func _server_health_tick(delta: float) -> void:
 		_health_sync_timer = 0.0
 		for child in get_children():
 			if child is CharacterBody2D:
-				_broadcast_health.rpc(child.name.to_int(), child.health)
+				var pid := child.name.to_int()
+				for other_id in _nearby_peers(pid):
+					_broadcast_health.rpc_id(other_id, pid, child.health)
 
 
 # ------------------------------------------------------------------ loading screen
@@ -135,6 +138,8 @@ func _make_loading_screen() -> void:
 
 
 func _set_loading(text: String, progress: float) -> void:
+	if _is_dedicated_server():
+		return
 	if _loading == null:
 		_make_loading_screen()
 	_loading_label.text = text
@@ -149,8 +154,32 @@ func _hide_loading() -> void:
 		_loading_bar = null
 
 
+func _is_dedicated_server() -> bool:
+	# True only for the headless authoritative server (server_main.tscn), not for
+	# a hosted game or a client.
+	return NetworkManager.is_dedicated_server
+
+
+func _setup_headless_server() -> void:
+	# Dedicated server: no island image, no sprites, no nav/pathfinding — only the
+	# minimal logical state the relay needs. This avoids generating/holding the
+	# ~114 MB background and every rendering asset on a box that never renders.
+	_map_bounds = Rect2(0, 0, MAP_WIDTH, MAP_HEIGHT)
+	_place_resource("flora/Dense Trees - size 2 - 2x2A.png", Vector2(2000, 1500), Vector2(200, 120), "Tree_0", "wood")
+	_place_resource("flora/Dense Trees - size 3 - 3x3A.png", Vector2(5000, 1400), Vector2(260, 160), "Tree_1", "wood")
+	_place_resource("flora/Dense Trees - size 2 - 2x2B.png", Vector2(2400, 2700), Vector2(200, 120), "Tree_2", "wood")
+	_place_resource("rocks/Rocky Cover - Size 1A.png", Vector2(3000, 900), Vector2(140, 100), "Rock_0", "stone")
+	_place_resource("rocks/Rocky Cover - Size 2A.png", Vector2(5200, 2200), Vector2(220, 140), "Rock_1", "stone")
+	_place_resource("rocks/Rocky Cover - Size 3A.png", Vector2(1800, 2400), Vector2(280, 180), "Rock_2", "stone")
+	_setup_build()
+	print("[World] Dedicated server — headless (skipped island/nav/rendering)")
+
+
 # ------------------------------------------------------------------ map building
 func _setup_map_async() -> void:
+	if _is_dedicated_server():
+		_setup_headless_server()
+		return
 	var t0 := Time.get_ticks_msec()
 
 	# Kick off island generation / cache-load on a worker thread.
@@ -336,6 +365,8 @@ func get_minimap_image() -> Image:
 
 
 func _setup_hud() -> void:
+	if _is_dedicated_server():
+		return
 	# Don't add a second HUD if world_generator already added one
 	if get_tree().get_first_node_in_group("hud_group"):
 		return
@@ -938,6 +969,28 @@ func _remove_player(peer_id: int) -> void:
 
 
 # ------------------------------------------------------------------ position + facing sync
+# Interest management: a peer only receives updates for players within
+# INTEREST_RADIUS of them, instead of everyone broadcasting to everyone (O(N²)).
+func _nearby_peers(peer_id: int) -> Array:
+	var src := get_node_or_null(str(peer_id))
+	var result: Array = []
+	for other_id in multiplayer.get_peers():
+		if other_id == peer_id:
+			continue
+		var dst := get_node_or_null(str(other_id))
+		if src == null or dst == null:
+			result.append(other_id)  # unknown position — include to be safe
+			continue
+		if src.global_position.distance_to(dst.global_position) <= INTEREST_RADIUS:
+			result.append(other_id)
+	return result
+
+
+func _broadcast_position_nearby(peer_id: int, pos: Vector2, vel: Vector2, facing: int) -> void:
+	for other_id in _nearby_peers(peer_id):
+		_broadcast_position.rpc_id(other_id, peer_id, pos, vel, facing)
+
+
 @rpc("any_peer", "call_remote", "unreliable")
 func recv_position(peer_id: int, pos: Vector2, vel: Vector2, facing: int = 0) -> void:
 	if not NetworkManager.is_server:
@@ -947,7 +1000,7 @@ func recv_position(peer_id: int, pos: Vector2, vel: Vector2, facing: int = 0) ->
 		p.add_snapshot(pos)
 		p._remote_vel = vel
 		p._facing_dir = facing
-	_broadcast_position.rpc(peer_id, pos, vel, facing)
+	_broadcast_position_nearby(peer_id, pos, vel, facing)
 
 
 @rpc("authority", "call_remote", "unreliable")
