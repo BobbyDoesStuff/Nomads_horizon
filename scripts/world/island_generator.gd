@@ -34,7 +34,7 @@ static func generate_island_image(
 		base_texture: Image = null,
 		base_scale: float = 1.0,
 		gen_scale: float = 0.25,
-		radius_x: float = 3200.0, radius_y: float = 1850.0,
+		radius_x: float = 2400.0, radius_y: float = 1400.0,
 		coast_amplitude: float = 0.28) -> Image:
 	var noise := FastNoiseLite.new()
 	noise.seed = p_seed

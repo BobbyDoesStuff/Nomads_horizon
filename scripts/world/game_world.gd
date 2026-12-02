@@ -12,7 +12,6 @@ const SQRT2 := 1.41421356237
 const MAP_WIDTH := 7000
 const MAP_HEIGHT := 4083
 const ISLAND_SEED_DEFAULT := 12345
-const BASE_MAP_SCALE := 1.5   # zoom the old map in so it fills the whole island interior
 const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
 const RIPPLE_SCRIPT := preload("res://scripts/effects/ripple.gd")
 const RESOURCE_SCRIPT := preload("res://scripts/world/resource_node.gd")
@@ -130,8 +129,8 @@ func _setup_map() -> void:
 	_place_obstacle("infrastructure/Concrete Foundation A.png", Vector2(3500, 700), Vector2(180, 120))
 
 	# Structures
-	_place_obstacle("structures/Prefab Building - Size 1A.png", Vector2(6000, 2000), Vector2(180, 130))
-	_place_obstacle("structures/Prefab Wall NW - 2x1 - Size 1.png", Vector2(1000, 2100), Vector2(160, 40))
+	_place_obstacle("structures/Prefab Building - Size 1A.png", Vector2(5400, 2000), Vector2(180, 130))
+	_place_obstacle("structures/Prefab Wall NW - 2x1 - Size 1.png", Vector2(1600, 2100), Vector2(160, 40))
 	_place_obstacle("structures/Rubble 2x2A.png",              Vector2(3700, 3400), Vector2(180, 140))
 
 	_place_campfire()
@@ -150,12 +149,14 @@ func _generate_island_image() -> Image:
 	# The old painted map supplies the terrain colour; the generated island
 	# supplies the (organic) shape. Its rhombus coastline is discarded.
 	var base: Image = _load_image(TILE_DIR + "/background.png")
-	var img: Image = ISLAND_GEN.generate_island_image(MAP_WIDTH, MAP_HEIGHT, seed, base, BASE_MAP_SCALE)
+	var img: Image = ISLAND_GEN.generate_island_image(MAP_WIDTH, MAP_HEIGHT, seed, base)
 	if img == null:
 		push_warning("[World] Island generation failed — falling back to baked PNG")
 		img = _load_image(TILE_DIR + "/background.png")
-	# Small thumbnail for the minimap (same seed + base + scale, so it matches).
-	_minimap_image = ISLAND_GEN.generate_island_image(256, 150, seed, base, BASE_MAP_SCALE, 1.0)
+	# Minimap thumbnail = the actual island, downscaled, so it matches the world
+	# exactly (transparent ocean renders blue via the minimap water shader).
+	_minimap_image = img.duplicate()
+	_minimap_image.resize(256, 150, Image.INTERPOLATE_BILINEAR)
 	return img
 
 
