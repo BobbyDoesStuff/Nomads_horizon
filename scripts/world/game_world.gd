@@ -25,6 +25,7 @@ const ISLAND_GEN := preload("res://scripts/world/island_generator.gd")
 @export var island_seed: int = 0
 
 var _remote_players: Dictionary = {}
+var _player_names:   Dictionary = {}   # peer_id -> display name (server only)
 var _spawned:         bool      = false
 var _map_bounds:      Rect2              # world-coord bounds of the background
 var _bg_image:        Image     = null   # for alpha-sampling walkability
@@ -624,7 +625,12 @@ func _spawn_my_player() -> void:
 	_spawned = true
 
 	var id: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 1
-	var player := _make_player(id)
+	var pname: String = GameManager.player_name
+	if pname.is_empty():
+		pname = "Player"
+	if NetworkManager.is_server:
+		_player_names[id] = pname
+	var player := _make_player(id, pname)
 	player.set_multiplayer_authority(id)
 	add_child(player)
 	player.global_position = _find_spawn_pos()
@@ -637,9 +643,10 @@ func _find_spawn_pos() -> Vector2:
 	return Vector2(3500, 2041)
 
 
-func _make_player(peer_id: int) -> CharacterBody2D:
+func _make_player(peer_id: int, player_name: String = "") -> CharacterBody2D:
 	var p := PLAYER_SCENE.instantiate()
 	p.name = str(peer_id)
+	p.player_name = player_name
 	return p
 
 
@@ -650,47 +657,51 @@ func _on_peer_connected(id: int) -> void:
 
 func _on_peer_disconnected(id: int) -> void:
 	print("[World] Peer %d left" % id)
+	_player_names.erase(id)
 	_remove_player(id)
 	_remove_player.rpc(id)
 
 
 # ------------------------------------------------------------------ RPC: new client signals ready
 @rpc("any_peer", "call_remote", "reliable")
-func _new_client_ready() -> void:
+func _new_client_ready(new_name: String = "") -> void:
 	if not NetworkManager.is_server:
 		return
 	var new_id := multiplayer.get_remote_sender_id()
-	print("[World] Client %d ready — syncing all players" % new_id)
+	if new_name.is_empty():
+		new_name = "Player"
+	_player_names[new_id] = new_name
+	print("[World] Client %d ready (%s) — syncing all players" % [new_id, new_name])
 
 	for child in get_children():
 		if child is CharacterBody2D:
 			var pid := child.name.to_int()
 			if pid != new_id:
-				_spawn_on_client.rpc_id(new_id, pid, child.global_position)
+				_spawn_on_client.rpc_id(new_id, pid, child.global_position, _player_names.get(pid, ""))
 
 	var new_pos := _find_spawn_pos()
-	_tell_clients_to_spawn.rpc(new_id, new_pos)
-	_spawn_remote_locally(new_id, new_pos)
+	_tell_clients_to_spawn.rpc(new_id, new_pos, new_name)
+	_spawn_remote_locally(new_id, new_pos, new_name)
 
 
 # ------------------------------------------------------------------ RPCs
 @rpc("authority", "call_remote", "reliable")
-func _spawn_on_client(peer_id: int, pos: Vector2) -> void:
-	_spawn_remote_locally(peer_id, pos)
+func _spawn_on_client(peer_id: int, pos: Vector2, player_name: String = "") -> void:
+	_spawn_remote_locally(peer_id, pos, player_name)
 
 
 @rpc("authority", "call_remote", "reliable")
-func _tell_clients_to_spawn(peer_id: int, pos: Vector2) -> void:
-	_spawn_remote_locally(peer_id, pos)
+func _tell_clients_to_spawn(peer_id: int, pos: Vector2, player_name: String = "") -> void:
+	_spawn_remote_locally(peer_id, pos, player_name)
 
 
-func _spawn_remote_locally(peer_id: int, pos: Vector2) -> void:
+func _spawn_remote_locally(peer_id: int, pos: Vector2, player_name: String = "") -> void:
 	if peer_id == multiplayer.get_unique_id():
 		return
 	if _remote_players.has(peer_id):
 		return
-	print("[World] Spawning remote player %d" % peer_id)
-	var player := _make_player(peer_id)
+	print("[World] Spawning remote player %d (%s)" % [peer_id, player_name])
+	var player := _make_player(peer_id, player_name)
 	player.set_multiplayer_authority(peer_id)
 	player.global_position = pos
 	add_child(player)

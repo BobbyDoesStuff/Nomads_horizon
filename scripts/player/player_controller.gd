@@ -8,6 +8,8 @@ extends CharacterBody2D
 @export var stamina_regen: float = 20.0   # per second while not sprinting
 @export var max_health: float = 100.0
 
+var player_name: String = ""   # display name shown above head + in chat
+
 const SUBMERGE_SHADER := preload("res://assets/shaders/player_submerge.gdshader")
 
 var stamina: float = 0.0
@@ -318,9 +320,14 @@ func _load_png(path: String) -> Image:
 
 func _setup_name_label() -> void:
 	var label: Label = $NameLabel
-	label.text = str(multiplayer.get_unique_id()) if multiplayer.multiplayer_peer != null else "You"
-	if multiplayer.multiplayer_peer != null and not is_multiplayer_authority():
-		label.text = "P" + label.text
+	if player_name != "":
+		label.text = player_name
+	elif multiplayer.multiplayer_peer == null:
+		label.text = "You"
+	else:
+		label.text = str(multiplayer.get_unique_id())
+		if not is_multiplayer_authority():
+			label.text = "P" + label.text
 	# Center the name horizontally over the player's head.
 	label.size = Vector2(120, 18)
 	label.position = Vector2(-60, -170)
@@ -822,7 +829,7 @@ func _tell_server_ready() -> void:
 	for i in 10:
 		var world := get_parent()
 		if world and world.has_method("_new_client_ready"):
-			world._new_client_ready.rpc_id(1)
+			world._new_client_ready.rpc_id(1, player_name)
 			return
 		await get_tree().create_timer(0.1).timeout
 	print("[Player] Warning: could not send ready signal to server")

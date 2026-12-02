@@ -4,6 +4,7 @@ extends Control
 @onready var join_btn:  Button   = $VBoxContainer/JoinBtn
 @onready var solo_btn: Button   = $VBoxContainer/SoloBtn
 @onready var ip_input:  LineEdit = $VBoxContainer/IPInput
+@onready var name_input: LineEdit = $VBoxContainer/NameInput
 @onready var status_lbl: Label  = $VBoxContainer/StatusLabel
 @onready var quit_btn:  Button  = $VBoxContainer/QuitBtn
 
@@ -18,6 +19,7 @@ func _ready() -> void:
 
 
 func _on_host_pressed() -> void:
+	_apply_player_name()
 	status_lbl.text = "Starting server..."
 	NetworkManager.close_connection()  # clean up any stale peer first
 	NetworkManager.host_server()
@@ -31,6 +33,7 @@ func _on_host_pressed() -> void:
 
 
 func _on_join_pressed() -> void:
+	_apply_player_name()
 	var ip := ip_input.text.strip_edges()
 	if ip.is_empty(): ip = "127.0.0.1"
 	status_lbl.text = "Connecting to %s..." % ip
@@ -38,9 +41,19 @@ func _on_join_pressed() -> void:
 
 
 func _on_solo_pressed() -> void:
+	_apply_player_name()
 	# Ensure clean single-player state (no leftover peer from previous session)
 	NetworkManager.close_connection()
 	get_tree().change_scene_to_file("res://scenes/game_world.tscn")
+
+
+func _apply_player_name() -> void:
+	var raw := name_input.text.strip_edges()
+	raw = raw.replace("\n", " ").replace("\r", " ")
+	# Strip BBCode delimiters so names can't corrupt the chat log (RichTextLabel).
+	raw = raw.replace("[", "").replace("]", "")
+	raw = raw.substr(0, 16)
+	GameManager.player_name = raw if not raw.is_empty() else "Player"
 
 
 func _on_quit_pressed() -> void:

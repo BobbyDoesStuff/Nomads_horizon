@@ -36,7 +36,7 @@ func _on_send_message(text: String) -> void:
 
 
 func _on_chat_received(sender_id: int, message: String) -> void:
-	_add_message("Player %d" % sender_id, message)
+	_add_message(_player_name(sender_id), message)
 	_show_bubble(sender_id, message)
 	# Auto-open the chat log when a message arrives.
 	visible = true
@@ -58,6 +58,15 @@ func _show_bubble(sender_id: int, message: String) -> void:
 		if node.name == str(sender_id):
 			node.show_chat_bubble(message)
 			return
+
+
+func _player_name(peer_id: int) -> String:
+	for node in get_tree().get_nodes_in_group("players"):
+		if node.name == str(peer_id):
+			var n: Variant = node.get("player_name")
+			if n is String and not (n as String).is_empty():
+				return n
+	return "Player %d" % peer_id
 
 
 func close_chat() -> void:

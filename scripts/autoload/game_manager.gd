@@ -13,6 +13,7 @@ enum GameState {
 
 # ------------------------------------------------------------------ public
 var current_state: GameState = GameState.MAIN_MENU
+var player_name: String = "Player"   # the local player's chosen display name
 
 # ------------------------------------------------------------------ signals
 signal player_joined(peer_id: int, player_name: String)
