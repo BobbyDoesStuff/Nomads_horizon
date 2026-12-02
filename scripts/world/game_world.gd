@@ -18,6 +18,7 @@ const RESOURCE_SCRIPT := preload("res://scripts/world/resource_node.gd")
 const BUILD_SCRIPT := preload("res://scripts/world/house_manager.gd")
 const CAMPFIRE_SCRIPT := preload("res://scripts/world/campfire.gd")
 const ISLAND_GEN := preload("res://scripts/world/island_generator.gd")
+const RAFT_SCRIPT := preload("res://scripts/world/raft.gd")
 
 # Island seed. 0 -> a fixed default so single-player, the dedicated server and
 # every client all generate the same island (like the old baked PNG did). In the
@@ -138,6 +139,7 @@ func _setup_map() -> void:
 	_setup_build()
 
 	_build_navigation()
+	_place_raft()
 	_bg_image = null  # free the ~114 MB source image now that the grid is built
 	print("[World] Map built")
 
@@ -248,6 +250,24 @@ func _place_campfire() -> void:
 	var campfire = CAMPFIRE_SCRIPT.new()
 	add_child(campfire)
 	campfire.setup("res://assets/sprites/spr_campfire.png", _map_bounds.get_center())
+
+
+func _place_raft() -> void:
+	## A raft parked at the nearest shore to the spawn point.
+	var raft = RAFT_SCRIPT.new()
+	raft.name = "Raft"
+	add_child(raft)
+	raft.setup("res://assets/sprites/raft.png", _find_raft_spawn_pos())
+
+
+func _find_raft_spawn_pos() -> Vector2:
+	## The nearest shoreline from the map centre, a little way into the water.
+	var from := _map_bounds.get_center()
+	var dir := direction_to_water(from)
+	var dist := distance_to_water(from)
+	if dir == Vector2.ZERO or dist <= 0.0:
+		return from
+	return from + dir * (dist + 40.0)
 
 
 func _setup_build() -> void:

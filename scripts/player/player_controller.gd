@@ -49,6 +49,7 @@ var _ghost:          Node2D  = null  # house ghost preview (follows the cursor)
 var _building_house: Node2D  = null  # house the player is constructing (auto-walks + hammers)
 var _hammering:      bool    = false # local player is actively hammering the house
 var _remote_building: bool   = false # remote replica: this player is shown building
+var _raft:            Node    = null  # the raft currently ridden (null = on foot)
 var _time_since_damage: float      = 0.0
 var _healthbar:          ProgressBar = null
 
@@ -107,6 +108,8 @@ const REGEN_RATE := 10.0      # hp restored per second
 const INTERP_DELAY := 0.1     # render remote players this far in the past (s)
 const SNAP_LIFETIME := 1.0    # discard snapshots older than this (s)
 const BUILD_RANGE := 260.0    # how close the player must stand to a house to build it
+const RAFT_BOARD_RANGE := 140.0   # how close the player must be to board the raft
+const RAFT_SPEED := 260.0         # raft speed while sailing
 
 
 func _ready() -> void:
@@ -752,12 +755,14 @@ func _process(_delta: float) -> void:
 	if _healthbar:
 		_healthbar.max_value = max_health
 		_healthbar.value = health
+	_update_raft_highlight()
 	# Water submersion: hide the body bottom-up based on depth.
 	if _submerge_mat:
-		var world := get_parent()
 		var depth := 0.0
-		if world and world.has_method("get_water_depth"):
-			depth = world.get_water_depth(global_position)
+		if _raft == null:
+			var world := get_parent()
+			if world and world.has_method("get_water_depth"):
+				depth = world.get_water_depth(global_position)
 		_submerge_mat.set_shader_parameter("submersion", depth)
 		# Tilt the water line ~20° when facing a diagonal (isometric look).
 		var facing := _facing_vector()
@@ -878,6 +883,10 @@ func _physics_process(delta: float) -> void:
 			_play_anim(ANIM_WALK[(_facing_dir + WALK_ROW_OFFSET) % DIR_COUNT])
 		else:
 			_play_anim(ANIM_IDLE[_facing_dir])
+		return
+
+	if _raft != null and is_instance_valid(_raft):
+		_process_raft_riding(delta)
 		return
 
 	# While typing in chat, stand still.
@@ -1059,9 +1068,96 @@ func _is_click_on_minimap(screen_pos: Vector2) -> bool:
 
 
 func move_to(world_pos: Vector2) -> void:
+	if _raft != null:
+		return  # can't pathfind while riding the raft
 	_cancel_harvest()  # moving interrupts any sustained action (harvesting included)
 	_cancel_building()  # moving away abandons the current build
 	_walk_to(world_pos)
+
+
+# ------------------------------------------------------------------ raft
+func _process_raft_riding(delta: float) -> void:
+	if not is_instance_valid(_raft):
+		_raft = null
+		return
+	# While typing, drift in place.
+	if _is_typing():
+		_play_anim(ANIM_IDLE[_facing_dir])
+		return
+	var input := Input.get_vector("move_left", "move_right", "move_up", "move_down")
+	if input != Vector2.ZERO:
+		var idx := _get_dir_index(input)
+		if idx >= 0:
+			_facing_dir = idx
+			_play_anim(ANIM_WALK[(idx + WALK_ROW_OFFSET) % DIR_COUNT])
+		_raft.try_move(input * RAFT_SPEED * delta)
+	else:
+		_play_anim(ANIM_IDLE[_facing_dir])
+	# Sit the player on the raft.
+	global_position = _raft.global_position
+
+
+func _find_raft() -> Node:
+	for node in get_tree().get_nodes_in_group("raft"):
+		if is_instance_valid(node):
+			return node
+	return null
+
+
+func _update_raft_highlight() -> void:
+	# Only the local player's proximity highlights the raft.
+	if multiplayer.multiplayer_peer != null and not is_multiplayer_authority():
+		return
+	var raft := _find_raft()
+	if raft == null:
+		return
+	if _raft != null:
+		raft.set_highlighted(false)
+		return
+	raft.set_highlighted(raft.distance_to(global_position) <= RAFT_BOARD_RANGE)
+
+
+func _try_raft_interact() -> bool:
+	# Board the raft (when on foot and clicking it) or get off (when riding).
+	if _raft != null and is_instance_valid(_raft):
+		return _try_disembark()
+	var raft := _find_raft()
+	if raft == null:
+		return false
+	if raft.distance_to(global_position) <= RAFT_BOARD_RANGE and raft.is_on_raft(get_global_mouse_position()):
+		_board_raft(raft)
+		return true
+	return false
+
+
+func _board_raft(raft: Node) -> void:
+	_cancel_harvest()
+	_cancel_building()
+	_channeling = false
+	_attacking = false
+	if _placing:
+		_set_place_mode(false)
+	_path.clear()
+	_target = global_position
+	_raft = raft
+	raft.rider = self
+	raft.set_highlighted(false)
+	global_position = raft.global_position
+	velocity = Vector2.ZERO
+
+
+func _try_disembark() -> bool:
+	var landing: Vector2 = _raft.find_landing_spot()
+	if landing == Vector2.INF:
+		_spawn_float_text("Park next to the island to get off", Color(0.4, 0.8, 1.0))
+		return true
+	_raft.rider = null
+	_raft = null
+	global_position = landing
+	_target = landing
+	_path.clear()
+	_path_idx = 0
+	return true
 
 
 func _walk_to(world_pos: Vector2) -> void:
@@ -1106,6 +1202,8 @@ func _input(event: InputEvent) -> void:
 			return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		if not _is_typing():
+			if _try_raft_interact():
+				return
 			_start_attack()
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 		if _is_click_on_minimap(event.global_position):
