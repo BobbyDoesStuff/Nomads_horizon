@@ -1,7 +1,6 @@
 extends CanvasLayer
 ## HUD overlay — health, hotbar, minimap, and chat toggle.
 
-const MAP_IMAGE_PATH := "res://assets/tiles/background.png"
 const WATER_MINIMAP_SHADER := preload("res://assets/shaders/water_minimap.gdshader")
 const TOOL_NAMES := ["", "sword", "axe", "pickaxe", "hammer", "showel", "fishingpole", "watercan", "shield"]
 const ICON_FRAME := 460
@@ -101,24 +100,30 @@ func _build_minimap() -> void:
 	_minimap.offset_bottom = -12
 	add_child(_minimap)
 
-	# Load map texture and get world size
-	var file := FileAccess.open(MAP_IMAGE_PATH, FileAccess.READ)
-	if file:
-		var bytes := file.get_buffer(file.get_length())
-		var img := Image.new()
-		if img.load_png_from_buffer(bytes) == OK:
-			_map_size = Vector2(img.get_width(), img.get_height())
-			var tex := ImageTexture.create_from_image(img)
-			var rect := TextureRect.new()
-			rect.texture = tex
-			rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			rect.stretch_mode = TextureRect.STRETCH_SCALE
-			rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			var water_mat := ShaderMaterial.new()
-			water_mat.shader = WATER_MINIMAP_SHADER
-			rect.material = water_mat
-			_minimap.add_child(rect)
+	# The world node generates the island; reuse its size + minimap thumbnail so
+	# the minimap always matches the real (organic) shape, not the old PNG.
+	var world := get_parent()
+	var map_size: Vector2 = Vector2.ZERO
+	var minimap_img: Image = null
+	if world and world.has_method("get_map_size"):
+		map_size = world.get_map_size()
+	if world and world.has_method("get_minimap_image"):
+		minimap_img = world.get_minimap_image()
+
+	if map_size != Vector2.ZERO:
+		_map_size = map_size
+	if minimap_img != null:
+		var tex := ImageTexture.create_from_image(minimap_img)
+		var rect := TextureRect.new()
+		rect.texture = tex
+		rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		rect.stretch_mode = TextureRect.STRETCH_SCALE
+		rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var water_mat := ShaderMaterial.new()
+		water_mat.shader = WATER_MINIMAP_SHADER
+		rect.material = water_mat
+		_minimap.add_child(rect)
 
 	# Player position dot
 	_minimap_dot = ColorRect.new()

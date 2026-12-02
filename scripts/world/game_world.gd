@@ -9,17 +9,27 @@ const AGENT := 48
 const WATER_RES := 4   # fine water-mask resolution (pixels per cell)
 const DIST_RES := 16   # water-distance field resolution (pixels per cell)
 const SQRT2 := 1.41421356237
-const BACKGROUND_TEX := preload("res://assets/tiles/background.png")
+const MAP_WIDTH := 7000
+const MAP_HEIGHT := 4083
+const ISLAND_SEED_DEFAULT := 12345
+const BASE_MAP_SCALE := 1.5   # zoom the old map in so it fills the whole island interior
 const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
 const RIPPLE_SCRIPT := preload("res://scripts/effects/ripple.gd")
 const RESOURCE_SCRIPT := preload("res://scripts/world/resource_node.gd")
 const BUILD_SCRIPT := preload("res://scripts/world/house_manager.gd")
 const CAMPFIRE_SCRIPT := preload("res://scripts/world/campfire.gd")
+const ISLAND_GEN := preload("res://scripts/world/island_generator.gd")
+
+# Island seed. 0 -> a fixed default so single-player, the dedicated server and
+# every client all generate the same island (like the old baked PNG did). In the
+# multi-island future this seed comes from each island's metadata instead.
+@export var island_seed: int = 0
 
 var _remote_players: Dictionary = {}
 var _spawned:         bool      = false
 var _map_bounds:      Rect2              # world-coord bounds of the background
 var _bg_image:        Image     = null   # for alpha-sampling walkability
+var _minimap_image:   Image     = null   # small island thumbnail for the HUD minimap
 var _health_sync_timer: float  = 0.0
 var _astar_grid: AStarGrid2D = null
 var _gc: int = 0
@@ -29,6 +39,8 @@ var _water_fine: PackedByteArray = PackedByteArray()  # 0=land, 1=water (fine re
 var _water_w: int = 0
 var _water_h: int = 0
 var _water_dist: PackedFloat32Array = PackedFloat32Array()  # distance-to-water field (DIST_RES cells)
+var _shore_dist: PackedFloat32Array = PackedFloat32Array()  # distance-to-shore field, for water depth (DIST_RES cells)
+var _shore_max: float = 1.0          # deepest water distance, used to normalize depth
 var _dist_w: int = 0
 var _dist_h: int = 0
 var _water_mat: ShaderMaterial = null
@@ -73,14 +85,15 @@ func _server_health_tick(delta: float) -> void:
 
 # ------------------------------------------------------------------ map building
 func _setup_map() -> void:
-	# -- background (walkable, no collision, NOT centered so world coords = pixel coords) --
-	_bg_image = _load_image(TILE_DIR + "/background.png")  # uncompressed, for walkability sampling
+	# -- background island (walkable, no collision, NOT centered so world coords = pixel coords) --
+	_bg_image = _generate_island_image()  # uncompressed, for walkability sampling
 	if _bg_image:
 		_map_bounds = Rect2(0, 0, _bg_image.get_width(), _bg_image.get_height())
-		# Render the VRAM-compressed imported texture as a single sprite.
+		# Render the generated island as a single sprite (ocean is transparent,
+		# so the water shader fills it in below the alpha threshold).
 		var bg := Sprite2D.new()
 		bg.name = "MapBackground"
-		bg.texture = BACKGROUND_TEX
+		bg.texture = ImageTexture.create_from_image(_bg_image)
 		bg.centered = false   # top-left at (0,0); world coords = pixel coords
 		bg.z_index = -1000
 		_water_mat = ShaderMaterial.new()
@@ -88,7 +101,7 @@ func _setup_map() -> void:
 		_water_mat.set_shader_parameter("world_size", _map_bounds.size)
 		bg.material = _water_mat
 		add_child(bg)
-		print("[World] Background loaded — ", _bg_image.get_width(), "x", _bg_image.get_height())
+		print("[World] Island generated — ", _bg_image.get_width(), "x", _bg_image.get_height())
 
 	# -- path tiles (walkable, no collision) — scattered across the map --
 	_place_path("Muddy Road NWxSE A.png", Vector2(2500, 1500))
@@ -127,6 +140,31 @@ func _setup_map() -> void:
 	_build_navigation()
 	_bg_image = null  # free the ~114 MB source image now that the grid is built
 	print("[World] Map built")
+
+
+func _generate_island_image() -> Image:
+	## Seed-based, deterministic island. 0 -> a fixed default so every peer and
+	## the server agree on the same map without any network exchange (like the
+	## baked PNG). A non-zero island_seed overrides it.
+	var seed := island_seed if island_seed != 0 else ISLAND_SEED_DEFAULT
+	# The old painted map supplies the terrain colour; the generated island
+	# supplies the (organic) shape. Its rhombus coastline is discarded.
+	var base: Image = _load_image(TILE_DIR + "/background.png")
+	var img: Image = ISLAND_GEN.generate_island_image(MAP_WIDTH, MAP_HEIGHT, seed, base, BASE_MAP_SCALE)
+	if img == null:
+		push_warning("[World] Island generation failed — falling back to baked PNG")
+		img = _load_image(TILE_DIR + "/background.png")
+	# Small thumbnail for the minimap (same seed + base + scale, so it matches).
+	_minimap_image = ISLAND_GEN.generate_island_image(256, 150, seed, base, BASE_MAP_SCALE, 1.0)
+	return img
+
+
+func get_map_size() -> Vector2:
+	return _map_bounds.size
+
+
+func get_minimap_image() -> Image:
+	return _minimap_image
 
 
 func _setup_hud() -> void:
@@ -402,6 +440,7 @@ func _build_navigation() -> void:
 			_water_fine[fy * _water_w + fx] = w
 
 	_build_water_distance()
+	_build_shore_distance()
 
 	_nav_ready = true
 	print("[Nav] ", _gc, "x", _gr, " grid, ", _prects.size(), " obstacles")
@@ -454,6 +493,61 @@ func _build_water_distance() -> void:
 			_water_dist[idx] = best
 
 
+# Build a distance-to-land field (DIST_RES px/cell) via a two-pass chamfer transform.
+# The inverse of _build_water_distance: water cells hold their distance to the
+# nearest shore, which is exactly what water *depth* needs (0 at the shore, max
+# at the deepest/most isolated water). Euclidean, so no rhombus artifact.
+func _build_shore_distance() -> void:
+	_shore_dist.resize(_dist_w * _dist_h)
+	var inf := 1e9
+	var scale := DIST_RES / WATER_RES  # water-mask cells per distance cell
+	for j in _dist_h:
+		for i in _dist_w:
+			var fi := mini(i * scale, _water_w - 1)
+			var fj := mini(j * scale, _water_h - 1)
+			# Seed land (water_fine==0) as distance 0 — the shoreline.
+			_shore_dist[j * _dist_w + i] = 0.0 if _water_fine[fj * _water_w + fi] == 0 else inf
+	# Forward pass (top-left → bottom-right)
+	for j in _dist_h:
+		for i in _dist_w:
+			var idx := j * _dist_w + i
+			if _shore_dist[idx] == 0.0:
+				continue
+			var best: float = _shore_dist[idx]
+			if i > 0:
+				best = minf(best, _shore_dist[idx - 1] + 1.0)
+			if j > 0:
+				best = minf(best, _shore_dist[idx - _dist_w] + 1.0)
+			if i > 0 and j > 0:
+				best = minf(best, _shore_dist[idx - _dist_w - 1] + SQRT2)
+			if i < _dist_w - 1 and j > 0:
+				best = minf(best, _shore_dist[idx - _dist_w + 1] + SQRT2)
+			_shore_dist[idx] = best
+	# Backward pass (bottom-right → top-left)
+	for j in range(_dist_h - 1, -1, -1):
+		for i in range(_dist_w - 1, -1, -1):
+			var idx := j * _dist_w + i
+			if _shore_dist[idx] == 0.0:
+				continue
+			var best: float = _shore_dist[idx]
+			if i < _dist_w - 1:
+				best = minf(best, _shore_dist[idx + 1] + 1.0)
+			if j < _dist_h - 1:
+				best = minf(best, _shore_dist[idx + _dist_w] + 1.0)
+			if i < _dist_w - 1 and j < _dist_h - 1:
+				best = minf(best, _shore_dist[idx + _dist_w + 1] + SQRT2)
+			if i > 0 and j < _dist_h - 1:
+				best = minf(best, _shore_dist[idx + _dist_w - 1] + SQRT2)
+			_shore_dist[idx] = best
+	# Normalization target: the deepest water (farthest from any land).
+	_shore_max = 0.0
+	for v in _shore_dist:
+		if v > _shore_max and not is_inf(v):
+			_shore_max = v
+	if _shore_max <= 0.0:
+		_shore_max = 1.0
+
+
 # ------------------------------------------------------------------ walkability / bounds
 func is_in_bounds(pos: Vector2) -> bool:
 	if _map_bounds.size == Vector2.ZERO:
@@ -470,16 +564,15 @@ func is_water(pos: Vector2) -> bool:
 
 
 func get_water_depth(pos: Vector2) -> float:
-	if not _nav_ready:
+	if not _nav_ready or _shore_dist.is_empty():
 		return 0.0
 	if not is_water(pos):
 		return 0.0
-	# Scaled L1 distance to the rhombus boundary: 0 on the shore, 1 at the corners.
-	var cx := _map_bounds.size.x / 2.0
-	var cy := _map_bounds.size.y / 2.0
-	var dx := absf(pos.x - cx) / cx
-	var dy := absf(pos.y - cy) / cy
-	return clampf(dx + dy - 1.0, 0.0, 1.0)
+	# Euclidean distance from this water cell to the nearest shore, normalized so
+	# depth is 0 at the shoreline and 1 at the deepest water.
+	var i := clampi(int(pos.x / DIST_RES), 0, _dist_w - 1)
+	var j := clampi(int(pos.y / DIST_RES), 0, _dist_h - 1)
+	return clampf(_shore_dist[j * _dist_w + i] / _shore_max, 0.0, 1.0)
 
 
 func distance_to_water(pos: Vector2) -> float:
