@@ -26,7 +26,8 @@ extends RefCounted
 
 
 const BEACH_HEIGHT := 0.5      # the island grows outward by this height, rendering as sand
-const SAND := Color(0.72, 0.66, 0.50, 1.0)
+const SAND_WET := Color(0.60, 0.50, 0.40, 1.0)   # wet brown sand at the waterline
+const SAND_DRY := Color(0.92, 0.88, 0.77, 1.0)   # light, dry sand inland
 
 
 static func generate_island_image(
@@ -40,7 +41,7 @@ static func generate_island_image(
 	noise.seed = p_seed
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
-	noise.fractal_octaves = 3
+	noise.fractal_octaves = 2
 	noise.fractal_lacunarity = 2.0
 	noise.fractal_gain = 0.5
 	noise.frequency = 0.0008       # broad shapes (~1250px) before the FBM octaves
@@ -79,8 +80,13 @@ static func generate_island_image(
 			if h > -BEACH_HEIGHT:
 				var col: Color
 				if h <= 0.0:
-					# Beach band: the island expands outward, sand on its outer edge.
-					col = SAND
+					# Beach band: wet sand near the water, dry sand inland, with grain.
+					var sand_t := clampf((h + BEACH_HEIGHT) / BEACH_HEIGHT, 0.0, 1.0)
+					col = SAND_WET.lerp(SAND_DRY, sand_t)
+					var grain := noise.get_noise_2d(wx * 20.0, wy * 20.0) * 0.05
+					col.r = clampf(col.r + grain, 0.0, 1.0)
+					col.g = clampf(col.g + grain, 0.0, 1.0)
+					col.b = clampf(col.b + grain, 0.0, 1.0)
 				else:
 					col = _land_color(n)
 					if base_texture != null:

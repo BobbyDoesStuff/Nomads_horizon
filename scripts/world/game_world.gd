@@ -7,12 +7,12 @@ const HEALTH_SYNC_INTERVAL := 0.5
 const CELL := 48
 const AGENT := 48
 const WATER_RES := 4   # fine water-mask resolution (pixels per cell)
-const DIST_RES := 16   # water-distance field resolution (pixels per cell)
+const DIST_RES := 8    # water-distance field resolution (pixels per cell)
 const SQRT2 := 1.41421356237
 const MAP_WIDTH := 7000
 const MAP_HEIGHT := 4083
 const ISLAND_SEED_DEFAULT := 12345
-const WORLD_CACHE_VERSION := 5
+const WORLD_CACHE_VERSION := 10
 const WORLD_CACHE_DIR := "user://world_cache"
 const INTEREST_RADIUS := 2000.0   # world px — only peers within this range get per-player updates
 const WATER_SHADER := preload("res://assets/shaders/water.gdshader")
@@ -484,11 +484,29 @@ func _place_raft() -> void:
 func _find_raft_spawn_pos() -> Vector2:
 	## The nearest shoreline from the map centre, a little way into the water.
 	var from := _map_bounds.get_center()
-	var dir := direction_to_water(from)
 	var dist := distance_to_water(from)
-	if dir == Vector2.ZERO or dist <= 0.0:
+	if dist <= 0.0:
+		return from
+	var dir := _direction_toward_water(from)
+	if dir == Vector2.ZERO:
 		return from
 	return from + dir * (dist + 40.0)
+
+
+func _direction_toward_water(from: Vector2) -> Vector2:
+	## Direction toward the nearest water. The distance field's gradient is zero
+	## at the island centre (a local maximum), so scan a ring of probes and head
+	## toward the one with the shortest distance instead.
+	var best_dir := Vector2.ZERO
+	var best := distance_to_water(from)
+	var step := maxf(DIST_RES * 2.0, 16.0)
+	for k in 8:
+		var d := Vector2.from_angle(TAU * k / 8.0)
+		var pd := distance_to_water(from + d * step)
+		if pd < best:
+			best = pd
+			best_dir = d
+	return best_dir
 
 
 # ------------------------------------------------------------------ sticks

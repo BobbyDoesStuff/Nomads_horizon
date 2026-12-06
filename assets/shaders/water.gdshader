@@ -68,11 +68,11 @@ void fragment() {
 	// so the wash is smooth and moves in/out instead of being a fixed hard edge.
 	float tide = (0.5 + 0.5 * sin(TIME * tide_speed)) * tide_amplitude;
 
-	float ocean = step(tex.a, 0.5);   // base ocean (transparent island pixels)
+	float ocean = 1.0 - smoothstep(0.35, 0.65, tex.a);   // smooth base ocean edge (texture alpha)
 	float flood = (1.0 - smoothstep(tide - 3.0, tide + 3.0, sdf)) * (1.0 - ocean);
-	float in_water = max(ocean, flood);
+	float cover = ocean + flood;   // 0 = land, 1 = water, soft in between
 
-	if (in_water < 0.5) {
+	if (cover < 0.01) {
 		COLOR = tex;
 	} else {
 		float t = TIME;
@@ -127,6 +127,6 @@ void fragment() {
 		float caustic = exp(-cellular(cp) * 6.0);
 		water += caustic_color.rgb * caustic * caustic_strength;
 
-		COLOR = vec4(water, 1.0);
+		COLOR = vec4(mix(tex.rgb, water, cover), 1.0);
 	}
 }
