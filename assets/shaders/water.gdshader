@@ -15,8 +15,9 @@ uniform vec4 caustic_color : source_color = vec4(0.45, 0.72, 0.78, 1.0);
 
 // Tides — the waterline washes in/out using the shore distance field.
 uniform sampler2D shore_sdf;                   // signed distance to shore (world px: +land, -water)
-uniform float tide_amplitude = 16.0;           // how far the tide washes inland (world px)
-uniform float tide_speed = 0.25;               // tide cycle speed
+uniform float tide_amplitude = 20.0;           // how far the tide washes inland (world px)
+uniform float tide_speed = 0.8;                // tide cycle speed
+uniform float shore_foam_width = 48.0;         // width of the foam at the moving water's edge (world px)
 
 float hash(vec2 p) {
 	p = fract(p * vec2(123.34, 345.45));
@@ -106,18 +107,10 @@ void fragment() {
 
 		water += vec3(0.85, 0.92, 1.0) * spec * 0.7;
 
-		// Shoreline foam where water meets land (neighbour alpha).
-		float a0 = texture(TEXTURE, UV + vec2(0.0015, 0.0)).a;
-		float a1 = texture(TEXTURE, UV - vec2(0.0015, 0.0)).a;
-		float a2 = texture(TEXTURE, UV + vec2(0.0, 0.0015)).a;
-		float a3 = texture(TEXTURE, UV - vec2(0.0, 0.0015)).a;
-		float shore = step(0.5, max(max(a0, a1), max(a2, a3)));
-		float foam = shore * (0.55 + 0.45 * sin(TIME * 2.5 + n * 8.0));
-		water = mix(water, vec3(0.85, 0.92, 0.95), foam * 0.5);
-
-		// Foam at the advancing tide line (washes up the beach).
-		float tide_foam = (1.0 - smoothstep(0.0, 6.0, abs(sdf - tide))) * flood;
-		water = mix(water, vec3(0.9, 0.95, 0.96), tide_foam * 0.6);
+		// Foam at the water's edge — follows the tide as it washes in and out.
+		float edge_foam = 1.0 - smoothstep(shore_foam_width * 0.6, shore_foam_width, abs(sdf - tide));
+		float foam = edge_foam * (0.7 + 0.3 * sin(TIME * 2.5 + n * 8.0));
+		water = mix(water, vec3(0.9, 0.94, 0.96), foam * 0.85);
 
 		// Fishing highlight: brighten the water around the highlighted world point.
 		vec2 world_delta = (UV - highlight_pos) * world_size;
