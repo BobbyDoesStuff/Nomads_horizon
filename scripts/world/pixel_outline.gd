@@ -1,12 +1,16 @@
 extends RefCounted
-## Shared helpers for tracing a sprite's visible (opaque) silhouette.
+## Shared helpers for sprites with transparent backgrounds.
 ##
-## Sprites with transparent backgrounds used to highlight as a full rectangle.
-## These helpers build a convex hull from the opaque pixels so the highlight and
-## collision follow the visible asset, not its whole canvas.
+## - `opaque_hull` builds a convex hull of the opaque pixels (used for collision).
+## - `make_highlight` builds a shader-driven highlight overlay that traces the
+##   sprite's exact silhouette (concave edges included) instead of a rectangle or
+##   convex hull.
 ##
 ## Referenced via preload (see resource_node.gd / raft.gd / stick.gd) so it never
 ## depends on the editor's global class-name cache.
+
+const OUTLINE_SHADER := preload("res://assets/shaders/outline_highlight.gdshader")
+
 
 ## Convex hull of a sprite's opaque pixels, in "base-centre" local space:
 ## origin at the horizontal centre of the sprite's base (y = 0), with the sprite
@@ -41,22 +45,23 @@ static func opaque_hull(img: Image) -> PackedVector2Array:
 	return Geometry2D.convex_hull(points)
 
 
-## A highlight Node2D that traces `hull`: a faint fill plus a bright outline.
-static func make_highlight(hull: PackedVector2Array) -> Node2D:
+## A highlight Node2D holding a copy of the sprite with an outline shader. Pass
+## the same texture / scale / position / z_index used for the sprite so the
+## overlay lines up exactly. Toggle `visible` on the returned node to show/hide.
+static func make_highlight(texture: Texture2D, scale: Vector2, position: Vector2, z_index: int = 0) -> Node2D:
 	var root := Node2D.new()
 	root.name = "Highlight"
 
-	var fill := Polygon2D.new()
-	fill.polygon = hull
-	fill.color = Color(1.0, 0.9, 0.3, 0.06)
-	root.add_child(fill)
-
-	var outline := Line2D.new()
-	outline.points = hull
-	outline.closed = true
-	outline.width = 3.0
-	outline.default_color = Color(1.0, 0.9, 0.3, 0.95)
-	outline.antialiased = true
-	root.add_child(outline)
+	var overlay := Sprite2D.new()
+	overlay.texture = texture
+	overlay.centered = false
+	overlay.scale = scale
+	overlay.position = position
+	overlay.z_index = z_index
+	var mat := ShaderMaterial.new()
+	mat.shader = OUTLINE_SHADER
+	mat.set_shader_parameter("pixel_scale", 1.0 / maxf(scale.x, scale.y))
+	overlay.material = mat
+	root.add_child(overlay)
 
 	return root

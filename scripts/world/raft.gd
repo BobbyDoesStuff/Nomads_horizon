@@ -16,7 +16,7 @@ var rider: Node = null            # the player currently on board (null = empty)
 var _sprite_w: int = 0
 var _sprite_h: int = 0
 var _highlight: Node2D = null
-var _raft_image: Image = null
+var _texture: Texture2D = null
 
 
 func setup(img_path: String, pos: Vector2) -> void:
@@ -29,10 +29,10 @@ func setup(img_path: String, pos: Vector2) -> void:
 		return
 	_sprite_w = img.get_width()
 	_sprite_h = img.get_height()
-	_raft_image = img
+	_texture = ImageTexture.create_from_image(img)
 
 	var sprite := Sprite2D.new()
-	sprite.texture = ImageTexture.create_from_image(img)
+	sprite.texture = _texture
 	sprite.centered = false
 	sprite.scale = Vector2(RAFT_SCALE, RAFT_SCALE)
 	sprite.position = Vector2(-_sprite_w / 2.0, -_sprite_h / 2.0) * RAFT_SCALE
@@ -115,12 +115,9 @@ func find_landing_spot() -> Vector2:
 
 
 func _make_highlight() -> Node2D:
-	# Trace the raft's opaque silhouette. The raft sprite is centred on its node
-	# origin (base-centre hull shifted up by half its height), then scaled down.
-	var hull := PixelOutline.opaque_hull(_raft_image)
-	for i in hull.size():
-		hull[i] = Vector2(hull[i].x, hull[i].y + _sprite_h / 2.0) * RAFT_SCALE
-	return PixelOutline.make_highlight(hull)
+	# Overlay a shader copy of the raft so the highlight traces its silhouette.
+	return PixelOutline.make_highlight(_texture, Vector2(RAFT_SCALE, RAFT_SCALE),
+		Vector2(-_sprite_w / 2.0, -_sprite_h / 2.0) * RAFT_SCALE, -1)
 
 
 func _load_image(path: String) -> Image:

@@ -13,6 +13,7 @@ var _sprite_w: int = 0
 var _sprite_h: int = 0
 var _highlight: Node2D = null
 var _hull: PackedVector2Array = PackedVector2Array()   # local-space outline (scaled)
+var _texture: Texture2D = null
 
 
 func setup(img_path: String, pos: Vector2, p_stick_id: String) -> void:
@@ -30,16 +31,17 @@ func setup(img_path: String, pos: Vector2, p_stick_id: String) -> void:
 	_hull = PixelOutline.opaque_hull(img)
 	for i in _hull.size():
 		_hull[i] *= STICK_SCALE
+	_texture = ImageTexture.create_from_image(img)
 
 	var sprite := Sprite2D.new()
-	sprite.texture = ImageTexture.create_from_image(img)
+	sprite.texture = _texture
 	sprite.centered = false
 	sprite.scale = Vector2(STICK_SCALE, STICK_SCALE)
 	sprite.position = Vector2(-_sprite_w / 2.0, -_sprite_h) * STICK_SCALE
 	sprite.z_index = 0
 	add_child(sprite)
 
-	_highlight = PixelOutline.make_highlight(_hull)
+	_highlight = PixelOutline.make_highlight(_texture, Vector2(STICK_SCALE, STICK_SCALE), Vector2(-_sprite_w / 2.0, -_sprite_h) * STICK_SCALE, 0)
 	_highlight.visible = false
 	add_child(_highlight)
 

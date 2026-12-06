@@ -16,6 +16,7 @@ var near_range: float = 120.0   # how close the player must be to harvest
 var _sprite_w: int = 0
 var _sprite_h: int = 0
 var _hull: PackedVector2Array = PackedVector2Array()   # opaque silhouette (local space)
+var _texture: Texture2D = null
 var _highlight: Node2D = null
 var _progress: ProgressBar = null
 var _harvester: Node = null
@@ -40,9 +41,10 @@ func setup(img_path: String, pos: Vector2, fallback_size: Vector2, p_node_id: St
 	_sprite_w = img.get_width()
 	_sprite_h = img.get_height()
 	_hull = PixelOutline.opaque_hull(img)
+	_texture = ImageTexture.create_from_image(img)
 
 	var sprite := Sprite2D.new()
-	sprite.texture = ImageTexture.create_from_image(img)
+	sprite.texture = _texture
 	sprite.centered = false
 	sprite.position = Vector2(-_sprite_w / 2.0, -_sprite_h)
 	sprite.z_index = 0
@@ -171,7 +173,7 @@ func _spawn_float_text(txt: String, color: Color) -> void:
 
 
 func _make_highlight() -> Node2D:
-	return PixelOutline.make_highlight(_hull)
+	return PixelOutline.make_highlight(_texture, Vector2.ONE, Vector2(-_sprite_w / 2.0, -_sprite_h), 0)
 
 
 func _make_progress() -> ProgressBar:
