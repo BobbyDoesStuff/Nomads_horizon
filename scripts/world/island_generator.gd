@@ -25,7 +25,7 @@ extends RefCounted
 ## so the old map's own coastline never shows through.
 
 
-const BEACH_HEIGHT := 0.05     # height in (0, BEACH_HEIGHT] renders as sand
+const BEACH_HEIGHT := 0.5      # the island grows outward by this height, rendering as sand
 const SAND := Color(0.72, 0.66, 0.50, 1.0)
 
 
@@ -76,10 +76,10 @@ static func generate_island_image(
 			var falloff := 1.0 - ex * ex - ey2
 			var n := noise.get_noise_2d(wx, wy)
 			var h := falloff + n * coast_amplitude
-			if h > 0.0:
+			if h > -BEACH_HEIGHT:
 				var col: Color
-				if h <= BEACH_HEIGHT:
-					# Beach band: sand always sits on top of the old map.
+				if h <= 0.0:
+					# Beach band: the island expands outward, sand on its outer edge.
 					col = SAND
 				else:
 					col = _land_color(n)
