@@ -261,6 +261,7 @@ func _setup_map_async() -> void:
 	await get_tree().process_frame
 	_place_campfire()
 	_build_navigation()
+	_setup_water_tides()
 	if not _cached:
 		_save_world_cache()
 	_place_raft()
@@ -997,6 +998,30 @@ func set_water_highlight(pos: Vector2, radius: float) -> void:
 	if _water_mat:
 		_water_mat.set_shader_parameter("highlight_pos", pos / _map_bounds.size)
 		_water_mat.set_shader_parameter("highlight_radius", radius)
+
+
+func _setup_water_tides() -> void:
+	## Pass a signed distance-to-shore field to the water shader so it can animate
+	## a realistic tide (waterline washing in/out) without any per-frame CPU cost.
+	if _water_mat == null:
+		return
+	var sdf := _make_shore_sdf_texture()
+	if sdf != null:
+		_water_mat.set_shader_parameter("shore_sdf", sdf)
+
+
+func _make_shore_sdf_texture() -> ImageTexture:
+	## Signed distance to the shoreline (world px): positive on land, negative in
+	## water, 0 at the shore. Reuses the distance fields already built for nav.
+	if _dist_w <= 0 or _dist_h <= 0 or _water_dist.is_empty() or _shore_dist.is_empty():
+		return null
+	var img := Image.create(_dist_w, _dist_h, false, Image.FORMAT_RF)
+	for j in _dist_h:
+		for i in _dist_w:
+			var idx := j * _dist_w + i
+			var sdf := (_water_dist[idx] - _shore_dist[idx]) * DIST_RES
+			img.set_pixel(i, j, Color(sdf, 0.0, 0.0))
+	return ImageTexture.create_from_image(img)
 
 
 func spawn_ripple(pos: Vector2) -> void:
