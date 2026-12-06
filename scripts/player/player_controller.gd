@@ -558,6 +558,17 @@ func _try_pickup_stick() -> bool:
 	return true
 
 
+func try_pickup_highlighted_stick() -> bool:
+	# Pick up the highlighted stick via a key prompt (e.g. Enter). Unlike a mouse
+	# click there's no cursor to test, so just collect the nearest highlighted one.
+	if _nearby_stick == null or not is_instance_valid(_nearby_stick):
+		return false
+	if _nearby_stick.distance_to(global_position) > _nearby_stick.pickup_range:
+		return false
+	_collect_stick(_nearby_stick)
+	return true
+
+
 func _collect_stick(item: Node) -> void:
 	stick += 1
 	_spawn_float_text("+1 stick", Color(0.75, 0.55, 0.3))
