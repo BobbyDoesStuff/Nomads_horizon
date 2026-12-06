@@ -22,6 +22,8 @@ const BUILD_SCRIPT := preload("res://scripts/world/house_manager.gd")
 const CAMPFIRE_SCRIPT := preload("res://scripts/world/campfire.gd")
 const ISLAND_GEN := preload("res://scripts/world/island_generator.gd")
 const RAFT_SCRIPT := preload("res://scripts/world/raft.gd")
+const STICK_SCRIPT := preload("res://scripts/world/stick.gd")
+const STICK_COUNT := 5   # sticks scattered on the island at any time
 
 # Island seed. 0 -> a fixed default so single-player, the dedicated server and
 # every client all generate the same island (like the old baked PNG did). In the
@@ -52,6 +54,8 @@ var _dist_h: int = 0
 var _water_mat: ShaderMaterial = null
 var _nav_ready: bool = false
 var _house_seq: int = 0        # per-peer counter for unique house ids
+var _stick_seq: int = 0        # per-peer counter for unique stick ids (initial spawn)
+var _respawn_rng: RandomNumberGenerator = null   # server-side stick respawn positions
 var _cached: bool = false      # whether this run's island came from the disk cache
 var _loading: CanvasLayer = null
 var _loading_label: Label = null
@@ -63,6 +67,8 @@ var _bench_log: float = 0.0
 
 func _ready() -> void:
 	y_sort_enabled = true   # draw by Y position — lower = behind, higher = in front
+	_respawn_rng = RandomNumberGenerator.new()
+	_respawn_rng.randomize()
 	_set_loading("Preparing world...", 0.0)
 	await get_tree().process_frame
 	await _setup_map_async()
@@ -185,6 +191,10 @@ func _setup_headless_server() -> void:
 	_place_resource("rocks/Rocky Cover - Size 1A.png", Vector2(3000, 900), Vector2(140, 100), "Rock_0", "stone")
 	_place_resource("rocks/Rocky Cover - Size 2A.png", Vector2(5200, 2200), Vector2(220, 140), "Rock_1", "stone")
 	_place_resource("rocks/Rocky Cover - Size 3A.png", Vector2(1800, 2400), Vector2(280, 180), "Rock_2", "stone")
+	# Clients generate STICK_COUNT sticks from the island seed; the headless
+	# server only relays collections and respawns, so it reserves those ids so its
+	# respawn ids never collide with the clients' initial sticks.
+	_stick_seq = STICK_COUNT
 	_setup_build()
 	print("[World] Dedicated server — headless (skipped island/nav/rendering)")
 
@@ -254,6 +264,7 @@ func _setup_map_async() -> void:
 	if not _cached:
 		_save_world_cache()
 	_place_raft()
+	_spawn_sticks()
 	_bg_image = null  # free the ~114 MB source image now that the grid is built
 	_low_res_image = null
 	_set_loading("Ready!", 1.0)
@@ -477,6 +488,118 @@ func _find_raft_spawn_pos() -> Vector2:
 	if dir == Vector2.ZERO or dist <= 0.0:
 		return from
 	return from + dir * (dist + 40.0)
+
+
+# ------------------------------------------------------------------ sticks
+func _spawn_sticks() -> void:
+	## Scatter STICK_COUNT sticks at random walkable spots. Uses the island seed so
+	## every peer generates the same set (no network handshake needed for the first
+	## batch). Skipped on the headless server — it only relays + respawns.
+	if _is_dedicated_server():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = _cache_seed()
+	for i in STICK_COUNT:
+		var stick_id := _next_stick_id()
+		_spawn_stick(stick_id, _random_land_pos(rng))
+
+
+func _spawn_stick(stick_id: String, pos: Vector2) -> void:
+	if _is_dedicated_server():
+		return  # headless server never renders sticks
+	if get_node_or_null(stick_id):
+		return  # already present (dedupe, e.g. a relayed respawn)
+	var stick = STICK_SCRIPT.new()
+	stick.name = stick_id
+	add_child(stick)
+	stick.setup("res://assets/sprites/stick.png", pos, stick_id)
+
+
+func _next_stick_id() -> String:
+	_stick_seq += 1
+	return "Stick_%d" % _stick_seq
+
+
+func _random_land_pos(rng: RandomNumberGenerator) -> Vector2:
+	## A random walkable (non-water, non-obstacle) position on the island.
+	for _i in 300:
+		var pos := Vector2(
+			rng.randf_range(80.0, MAP_WIDTH - 80.0),
+			rng.randf_range(80.0, MAP_HEIGHT - 80.0))
+		if _nav_ready:
+			if not is_water(pos) and not _overlaps_obstacle(pos):
+				return pos
+		elif _is_land_core(pos):
+			return pos
+	return Vector2(MAP_WIDTH / 2.0, MAP_HEIGHT / 2.0)
+
+
+func _overlaps_obstacle(pos: Vector2) -> bool:
+	for r in _prects:
+		if (r as Rect2).has_point(pos):
+			return true
+	return false
+
+
+func _is_land_core(pos: Vector2) -> bool:
+	## True when `pos` is well inside the island's elliptical core — guaranteed
+	## land even at the coast's max noise amplitude. Pure math, so the headless
+	## server (no island/nav) and clients agree. Radii/amplitude mirror
+	## IslandGenerator.generate_island_image's defaults.
+	var cx := MAP_WIDTH / 2.0
+	var cy := MAP_HEIGHT / 2.0
+	var ex := (pos.x - cx) / 2400.0
+	var ey := (pos.y - cy) / 1400.0
+	return 1.0 - ex * ex - ey * ey > 0.30   # > 0.28 coast amplitude = always land
+
+
+func request_collect_stick(stick_id: String) -> void:
+	## Called by the local player when they pick a stick up. The counter is the
+	## player's own; here we just remove the stick everywhere and respawn one.
+	_collect_stick_local(stick_id)  # remove locally first (prevents a double-pickup)
+	if multiplayer.multiplayer_peer == null or multiplayer.get_peers().size() == 0:
+		_respawn_stick()
+		return
+	if NetworkManager.is_server:
+		_remove_stick.rpc(stick_id)
+		_respawn_stick()
+	else:
+		recv_stick_collected.rpc_id(1, stick_id)
+
+
+func _collect_stick_local(stick_id: String) -> void:
+	var node := get_node_or_null(stick_id)
+	if node and node.has_method("collect"):
+		node.collect()
+
+
+func _respawn_stick() -> void:
+	## Server-side: replace a collected stick at a fresh random spot and tell
+	## every client where it went.
+	var stick_id := _next_stick_id()
+	var pos := _random_land_pos(_respawn_rng)
+	_spawn_stick(stick_id, pos)
+	if multiplayer.multiplayer_peer != null and multiplayer.get_peers().size() > 0:
+		_broadcast_stick_spawn.rpc(stick_id, pos)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func recv_stick_collected(stick_id: String) -> void:
+	if not NetworkManager.is_server:
+		return
+	_collect_stick_local(stick_id)
+	_remove_stick.rpc(stick_id)
+	_respawn_stick()
+
+
+@rpc("authority", "call_remote", "reliable")
+func _remove_stick(stick_id: String) -> void:
+	_collect_stick_local(stick_id)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _broadcast_stick_spawn(stick_id: String, pos: Vector2) -> void:
+	_spawn_stick(stick_id, pos)
 
 
 func _setup_build() -> void:

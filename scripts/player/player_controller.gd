@@ -38,10 +38,12 @@ var _current_tool:   int     = -1    # -1 = no tool (default)
 var wood:            int     = 0     # wood gathered (inventory)
 var stone:           int     = 0     # stone gathered (inventory)
 var fish:            int     = 0     # fish caught (inventory)
+var stick:           int     = 0     # sticks picked up (inventory)
 var hunger:          float   = 100.0 # hunger meter (0-100)
 var _fish_timer:     float   = 0.0
 var _hunger_timer:   float   = 0.0
 var _nearby_resource: Node   = null  # resource node in range (axe/pickaxe equipped)
+var _nearby_stick:    Node   = null  # stick in range (left-click to pick up)
 var _near_water:     bool    = false # near/touching/inside water (fishing rod)
 var _water_dir:      Vector2 = Vector2.ZERO  # direction toward the nearest water
 var _placing:        bool    = false # house placement mode (hammer + B)
@@ -525,6 +527,46 @@ func _update_nearby_water() -> void:
 		_water_dir = Vector2.ZERO
 
 
+# ------------------------------------------------------------------ sticks
+func _update_stick_highlight() -> void:
+	# Highlight the nearest stick in pickup range (left-click collects it).
+	var best: Node = null
+	var best_d := INF
+	for node in get_tree().get_nodes_in_group("sticks"):
+		if not is_instance_valid(node):
+			continue
+		var d := global_position.distance_to(node.global_position)
+		if d <= node.pickup_range and d < best_d:
+			best = node
+			best_d = d
+	if best != _nearby_stick:
+		if is_instance_valid(_nearby_stick):
+			_nearby_stick.set_highlighted(false)
+		if best != null:
+			best.set_highlighted(true)
+		_nearby_stick = best
+
+
+func _try_pickup_stick() -> bool:
+	if _nearby_stick == null or not is_instance_valid(_nearby_stick):
+		return false
+	if _nearby_stick.distance_to(global_position) > _nearby_stick.pickup_range:
+		return false
+	if not _nearby_stick.is_on_stick(get_global_mouse_position()):
+		return false
+	_collect_stick(_nearby_stick)
+	return true
+
+
+func _collect_stick(item: Node) -> void:
+	stick += 1
+	_spawn_float_text("+1 stick", Color(0.75, 0.55, 0.3))
+	var world := get_parent()
+	if world and world.has_method("request_collect_stick"):
+		world.request_collect_stick(item.stick_id)
+	_nearby_stick = null
+
+
 # ------------------------------------------------------------------ house placement
 func _get_build_manager() -> Node:
 	return get_tree().get_first_node_in_group("build")
@@ -907,6 +949,7 @@ func _physics_process(delta: float) -> void:
 
 	_update_nearby_resource()
 	_update_nearby_water()
+	_update_stick_highlight()
 	if _placing:
 		_update_ghost()
 
@@ -1207,6 +1250,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		if not _is_typing():
 			if _try_raft_interact():
+				return
+			if _try_pickup_stick():
 				return
 			_start_attack()
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:

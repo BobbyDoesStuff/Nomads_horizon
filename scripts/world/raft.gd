@@ -5,6 +5,8 @@ extends Node2D
 ## left-click again (when near land) gets the player off. The raft only moves
 ## on water — it slides along the shoreline instead of climbing onto land.
 
+const PixelOutline := preload("res://scripts/world/pixel_outline.gd")
+
 const RAFT_SCALE := 0.15   # world scale of the 1536x1024 source image (~230x154 px)
 const LANDING_SCAN_STEP := 24.0   # px between sample rings when looking for land
 const LANDING_SCAN_RINGS := 14    # max distance to scan = step * rings
@@ -13,7 +15,8 @@ var rider: Node = null            # the player currently on board (null = empty)
 
 var _sprite_w: int = 0
 var _sprite_h: int = 0
-var _highlight: Panel = null
+var _highlight: Node2D = null
+var _raft_image: Image = null
 
 
 func setup(img_path: String, pos: Vector2) -> void:
@@ -26,6 +29,7 @@ func setup(img_path: String, pos: Vector2) -> void:
 		return
 	_sprite_w = img.get_width()
 	_sprite_h = img.get_height()
+	_raft_image = img
 
 	var sprite := Sprite2D.new()
 	sprite.texture = ImageTexture.create_from_image(img)
@@ -110,19 +114,13 @@ func find_landing_spot() -> Vector2:
 	return Vector2.INF
 
 
-func _make_highlight() -> Panel:
-	var hw := _sprite_w * RAFT_SCALE / 2.0
-	var hh := _sprite_h * RAFT_SCALE / 2.0
-	var panel := Panel.new()
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.position = Vector2(-hw, -hh)
-	panel.size = Vector2(hw * 2.0, hh * 2.0)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(1.0, 0.9, 0.3, 0.06)
-	style.set_border_width_all(3)
-	style.border_color = Color(1.0, 0.9, 0.3, 0.95)
-	panel.add_theme_stylebox_override("panel", style)
-	return panel
+func _make_highlight() -> Node2D:
+	# Trace the raft's opaque silhouette. The raft sprite is centred on its node
+	# origin (base-centre hull shifted up by half its height), then scaled down.
+	var hull := PixelOutline.opaque_hull(_raft_image)
+	for i in hull.size():
+		hull[i] = Vector2(hull[i].x, hull[i].y + _sprite_h / 2.0) * RAFT_SCALE
+	return PixelOutline.make_highlight(hull)
 
 
 func _load_image(path: String) -> Image:

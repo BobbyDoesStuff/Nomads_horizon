@@ -11,6 +11,7 @@ const ICON_FRAME := 460
 @onready var wood_label:  Label = $MarginContainer/HBoxContainer/LeftPanel/WoodLabel
 @onready var fish_label:  Label = $MarginContainer/HBoxContainer/LeftPanel/FishLabel
 @onready var stone_label: Label = $MarginContainer/HBoxContainer/LeftPanel/StoneLabel
+@onready var stick_label: Label = $MarginContainer/HBoxContainer/LeftPanel/StickLabel
 @onready var hotbar:      HBoxContainer = $MarginContainer/HBoxContainer/CenterPanel/Hotbar
 @onready var chat_box:    Control = $ChatBox
 
@@ -164,6 +165,7 @@ func _process(delta: float) -> void:
 		wood_label.text = "Wood: %d" % local.wood
 		fish_label.text = "Fish: %d" % local.fish
 		stone_label.text = "Stone: %d" % local.stone
+		stick_label.text = "Sticks: %d" % local.stick
 		if local._current_tool != _last_tool:
 			_last_tool = local._current_tool
 			_update_hotbar_selection()

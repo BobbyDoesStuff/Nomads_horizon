@@ -80,6 +80,12 @@ text = "Stone: 0"
 theme_override_font_sizes/font_size = 12
 theme_override_colors/font_color = Color(0.72, 0.74, 0.78, 1)
 
+[node name="StickLabel" type="Label" parent="MarginContainer/HBoxContainer/LeftPanel"]
+layout_mode = 2
+text = "Sticks: 0"
+theme_override_font_sizes/font_size = 12
+theme_override_colors/font_color = Color(0.72, 0.52, 0.34, 1)
+
 [node name="CenterPanel" type="Control" parent="MarginContainer/HBoxContainer"]
 layout_mode = 2
 size_flags_horizontal = 3

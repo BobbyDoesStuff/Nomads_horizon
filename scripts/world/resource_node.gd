@@ -3,6 +3,8 @@ extends StaticBody2D
 ## Highlights when a nearby player has the matching tool out, and can be
 ## harvested down for its resource.
 
+const PixelOutline := preload("res://scripts/world/pixel_outline.gd")
+
 const HARVEST_TOTAL := 10       # resource each node yields
 const HARVEST_INTERVAL := 1.0   # seconds between each +1
 const RESPAWN_TIME := 30.0      # seconds a depleted node stays gone
@@ -13,7 +15,8 @@ var near_range: float = 120.0   # how close the player must be to harvest
 
 var _sprite_w: int = 0
 var _sprite_h: int = 0
-var _highlight: Panel = null
+var _hull: PackedVector2Array = PackedVector2Array()   # opaque silhouette (local space)
+var _highlight: Node2D = null
 var _progress: ProgressBar = null
 var _harvester: Node = null
 var _left: int = HARVEST_TOTAL
@@ -36,6 +39,7 @@ func setup(img_path: String, pos: Vector2, fallback_size: Vector2, p_node_id: St
 		return
 	_sprite_w = img.get_width()
 	_sprite_h = img.get_height()
+	_hull = PixelOutline.opaque_hull(img)
 
 	var sprite := Sprite2D.new()
 	sprite.texture = ImageTexture.create_from_image(img)
@@ -44,7 +48,7 @@ func setup(img_path: String, pos: Vector2, fallback_size: Vector2, p_node_id: St
 	sprite.z_index = 0
 	add_child(sprite)
 
-	_add_collision(img, fallback_size)
+	_add_collision()
 
 	_highlight = _make_highlight()
 	_highlight.visible = false
@@ -166,17 +170,8 @@ func _spawn_float_text(txt: String, color: Color) -> void:
 	tween.finished.connect(label.queue_free)
 
 
-func _make_highlight() -> Panel:
-	var panel := Panel.new()
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.position = Vector2(-_sprite_w / 2.0, -_sprite_h)
-	panel.size = Vector2(_sprite_w, _sprite_h)
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(1.0, 0.9, 0.3, 0.06)
-	style.set_border_width_all(3)
-	style.border_color = Color(1.0, 0.9, 0.3, 0.95)
-	panel.add_theme_stylebox_override("panel", style)
-	return panel
+func _make_highlight() -> Node2D:
+	return PixelOutline.make_highlight(_hull)
 
 
 func _make_progress() -> ProgressBar:
@@ -200,32 +195,12 @@ func _make_progress() -> ProgressBar:
 	return bar
 
 
-func _add_collision(img: Image, fallback_size: Vector2) -> void:
-	# Build a collision outline from the sprite's opaque pixels (same as obstacles).
-	var points := PackedVector2Array()
-	var w := img.get_width()
-	var h := img.get_height()
-	var data := img.get_data()
-	if img.get_format() == Image.FORMAT_RGBA8:
-		for y in range(0, h, 4):
-			for x in range(0, w, 4):
-				if data[(y * w + x) * 4 + 3] > 25:  # alpha > ~0.1
-					points.append(Vector2(x - w / 2.0, y - h))
-	else:
-		for y in range(0, h, 4):
-			for x in range(0, w, 4):
-				if img.get_pixel(x, y).a > 0.1:
-					points.append(Vector2(x - w / 2.0, y - h))
-	if points.size() < 3:
-		var shape := CollisionShape2D.new()
-		shape.shape = RectangleShape2D.new()
-		shape.shape.size = fallback_size
-		shape.position = Vector2(0, -fallback_size.y / 2.0)
-		add_child(shape)
+func _add_collision() -> void:
+	# Collision follows the sprite's opaque silhouette (same hull as the highlight).
+	if _hull.size() < 3:
 		return
-	var hull := Geometry2D.convex_hull(points)
 	var cp := CollisionPolygon2D.new()
-	cp.polygon = hull
+	cp.polygon = _hull
 	add_child(cp)
 
 
