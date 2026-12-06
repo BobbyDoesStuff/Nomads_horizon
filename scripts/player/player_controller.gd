@@ -1188,6 +1188,20 @@ func _try_raft_interact() -> bool:
 	return false
 
 
+func try_interact_raft() -> bool:
+	# Use the raft via a key prompt (e.g. Enter): board when in range, or get off
+	# when riding. Unlike a click there's no cursor, so just require proximity.
+	if _raft != null and is_instance_valid(_raft):
+		return _try_disembark()
+	var raft := _find_raft()
+	if raft == null:
+		return false
+	if raft.distance_to(global_position) <= RAFT_BOARD_RANGE:
+		_board_raft(raft)
+		return true
+	return false
+
+
 func _board_raft(raft: Node) -> void:
 	_cancel_harvest()
 	_cancel_building()

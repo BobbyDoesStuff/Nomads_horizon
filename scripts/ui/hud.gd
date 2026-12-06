@@ -226,11 +226,15 @@ func _input(event: InputEvent) -> void:
 	if event.is_action_pressed("open_chat"):
 		var line_edit: LineEdit = chat_box.get_node("LineEdit")
 		if not line_edit.has_focus():
-			# If a pickup is highlighted, Enter collects it instead of opening chat.
+			# Enter uses the raft / picks up a highlighted item before opening chat.
 			var player := _get_local_player()
-			if player != null and player.try_pickup_highlighted_stick():
-				get_viewport().set_input_as_handled()
-				return
+			if player != null:
+				if player.try_interact_raft():
+					get_viewport().set_input_as_handled()
+					return
+				if player.try_pickup_highlighted_stick():
+					get_viewport().set_input_as_handled()
+					return
 			chat_box.visible = true
 			line_edit.grab_focus()
 			get_viewport().set_input_as_handled()
