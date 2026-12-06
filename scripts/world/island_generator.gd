@@ -40,7 +40,7 @@ static func generate_island_image(
 	noise.seed = p_seed
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	noise.fractal_type = FastNoiseLite.FRACTAL_FBM
-	noise.fractal_octaves = 4
+	noise.fractal_octaves = 3
 	noise.fractal_lacunarity = 2.0
 	noise.fractal_gain = 0.5
 	noise.frequency = 0.0008       # broad shapes (~1250px) before the FBM octaves
