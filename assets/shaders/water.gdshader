@@ -7,6 +7,12 @@ uniform vec2 highlight_pos = vec2(0.0, 0.0);   // in UV space (0-1)
 uniform float highlight_radius = 0.0;          // in world pixels
 uniform vec2 world_size = vec2(7000.0, 4083.0);
 
+// Caustics — drifting light-web pattern (procedural, no texture).
+uniform float caustic_scale = 240.0;           // world px per caustic cell
+uniform float caustic_speed = 0.1;             // drift, in cells per second
+uniform float caustic_strength = 0.016;        // how much it brightens the water
+uniform vec4 caustic_color : source_color = vec4(0.45, 0.72, 0.78, 1.0);
+
 float hash(vec2 p) {
 	p = fract(p * vec2(123.34, 345.45));
 	p += dot(p, p + 34.345);
@@ -22,6 +28,29 @@ float value_noise(vec2 p) {
 		mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
 		u.y
 	);
+}
+
+vec2 hash2(vec2 p) {
+	p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+	return fract(sin(p) * 43758.5453);
+}
+
+// Worley/cellular distance (F2 - F1): ~0 on cell edges, larger inside cells.
+float cellular(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	float m1 = 8.0;
+	float m2 = 8.0;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			vec2 o = hash2(i + vec2(float(x), float(y)));
+			vec2 r = vec2(float(x), float(y)) + o - f;
+			float d = dot(r, r);
+			if (d < m1) { m2 = m1; m1 = d; }
+			else if (d < m2) { m2 = d; }
+		}
+	}
+	return sqrt(m2) - sqrt(m1);
 }
 
 void fragment() {
@@ -64,6 +93,15 @@ void fragment() {
 		float hd = length(world_delta);
 		float glow = (1.0 - smoothstep(0.0, max(highlight_radius, 0.001), hd)) * step(0.5, highlight_radius);
 		water += vec3(0.20, 0.42, 0.58) * glow * 0.55;
+
+		// Caustics: a drifting light-web, domain-warped so the cells look organic.
+		vec2 cp = UV * world_size / caustic_scale + vec2(TIME * caustic_speed, TIME * caustic_speed * 0.6);
+		cp += vec2(
+			(value_noise(cp * 0.4) - 0.5) * 1.2,
+			(value_noise(cp * 0.4 + 137.0) - 0.5) * 1.2
+		);
+		float caustic = exp(-cellular(cp) * 6.0);
+		water += caustic_color.rgb * caustic * caustic_strength;
 
 		COLOR = vec4(water, 1.0);
 	} else {
