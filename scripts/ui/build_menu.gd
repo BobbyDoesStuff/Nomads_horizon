@@ -38,19 +38,25 @@ func _build() -> void:
 	add_child(center)
 
 	# The ornate frame is the panel background; the content sits inside its interior.
-	var frame := PanelContainer.new()
+	var frame := Control.new()
 	frame.custom_minimum_size = Vector2(640, 360)
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var sb := StyleBoxTexture.new()
-	sb.texture = _load_texture(FRAME_PATH)
-	frame.add_theme_stylebox_override("panel", sb)
 	center.add_child(frame)
+
+	var bg := TextureRect.new()
+	bg.texture = _load_texture(FRAME_PATH)
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.add_child(bg)
 
 	var content := MarginContainer.new()
 	content.add_theme_constant_override("margin_left", 70)
 	content.add_theme_constant_override("margin_right", 70)
 	content.add_theme_constant_override("margin_top", 55)
 	content.add_theme_constant_override("margin_bottom", 30)
+	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	frame.add_child(content)
 
@@ -62,6 +68,17 @@ func _build() -> void:
 
 	row.add_child(_make_option("house", HOUSE_ICON_PATH))
 	row.add_child(_make_option("raft", RAFT_ICON_PATH))
+
+	# Invisible clickable hitbox over the frame's own top-right X, so the drawn
+	# close icon stays as the visual and just becomes interactive.
+	var close_btn := Button.new()
+	close_btn.name = "CloseButton"
+	close_btn.flat = true
+	close_btn.focus_mode = Control.FOCUS_NONE
+	close_btn.custom_minimum_size = Vector2(48, 48)
+	close_btn.position = Vector2(640 - 56, 4)
+	close_btn.pressed.connect(close)
+	frame.add_child(close_btn)
 
 
 func _make_option(kind: String, icon_path: String) -> VBoxContainer:
