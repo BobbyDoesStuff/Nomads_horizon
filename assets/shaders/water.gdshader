@@ -15,7 +15,7 @@ uniform vec4 caustic_color : source_color = vec4(0.45, 0.72, 0.78, 1.0);
 
 // Tides — the waterline washes in/out using the shore distance field.
 uniform sampler2D shore_sdf;                   // signed distance to shore (world px: +land, -water)
-uniform float tide_amplitude = 20.0;           // how far the tide washes inland (world px)
+uniform float tide_amplitude = 40.0;           // how far the tide washes inland (world px)
 uniform float tide_speed = 1.5;                // tide cycle speed
 uniform float shore_foam_width = 120.0;        // width of the foam at the moving water's edge (world px)
 

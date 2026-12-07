@@ -26,6 +26,8 @@ extends RefCounted
 
 
 const BEACH_HEIGHT := 0.5      # the island grows outward by this height, rendering as sand
+const SAND_EXTENT := 0.6       # sand renders out to here (underwater shelf) so the
+                               # water's edge never reveals the transparent (black) ocean
 const SAND_WET := Color(0.60, 0.50, 0.40, 1.0)   # wet brown sand at the waterline
 const SAND_DRY := Color(0.92, 0.88, 0.77, 1.0)   # light, dry sand inland
 
@@ -77,9 +79,13 @@ static func generate_island_image(
 			var falloff := 1.0 - ex * ex - ey2
 			var n := noise.get_noise_2d(wx, wy)
 			var h := falloff + n * coast_amplitude
-			if h > -BEACH_HEIGHT:
+			if h > -SAND_EXTENT:
 				var col: Color
-				if h <= 0.0:
+				if h <= -BEACH_HEIGHT:
+					# Underwater sand shelf just past the waterline — opaque so the
+					# water edge blends to sand, never the transparent (black) ocean.
+					col = SAND_WET
+				elif h <= 0.0:
 					# Beach band: wet sand near the water, dry sand inland, with grain.
 					var sand_t := clampf((h + BEACH_HEIGHT) / BEACH_HEIGHT, 0.0, 1.0)
 					col = SAND_WET.lerp(SAND_DRY, sand_t)
@@ -100,7 +106,8 @@ static func generate_island_image(
 							col = bcol
 							col.a = 1.0
 				img.set_pixel(gx, gy, col)
-				mask[gy * gw + gx] = 0
+				if h > -BEACH_HEIGHT:
+					mask[gy * gw + gx] = 0
 			# else: leave transparent (ocean)
 
 	var low_res := img.duplicate()  # pre-upscale copy, saved to the disk cache
