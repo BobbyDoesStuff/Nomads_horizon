@@ -596,9 +596,6 @@ func start_placement(kind: String) -> void:
 
 
 func _set_place_mode(on: bool) -> void:
-	# Placement only makes sense while the hammer (tool 3) is equipped.
-	if on and _current_tool != 3:
-		return
 	_placing = on
 	if _ghost == null:
 		_setup_ghost()
@@ -702,7 +699,7 @@ func _place_building() -> void:
 		stone += BuildDefs.HOUSE_STONE
 		return
 	_set_place_mode(false)
-	_cancel_harvest()
+	_set_tool(3)  # equip the hammer so the walk-over build animation plays
 	_channeling = false
 	_attacking = false      # clear any in-progress swing so it can't block the walk
 	_attack_cooldown = 0.0
@@ -1348,11 +1345,10 @@ func _input(event: InputEvent) -> void:
 			if event.keycode >= KEY_1 and event.keycode <= KEY_9:
 				_set_tool(event.keycode - KEY_2)
 			elif event.keycode == KEY_B:
-				# B opens the build menu, but only while the hammer is equipped.
-				if _current_tool == 3:
-					var hud := get_tree().get_first_node_in_group("hud_group")
-					if hud and hud.has_method("toggle_build_menu"):
-						hud.toggle_build_menu()
+				# B always opens the build menu, regardless of the equipped tool.
+				var hud := get_tree().get_first_node_in_group("hud_group")
+				if hud and hud.has_method("toggle_build_menu"):
+					hud.toggle_build_menu()
 	# Build placement: left-click places the ghost, right-click cancels.
 	if _placing and event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT:
