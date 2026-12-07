@@ -1336,6 +1336,12 @@ func _on_path_ready(path: Array) -> void:
 func _input(event: InputEvent) -> void:
 	if multiplayer.multiplayer_peer != null and not is_multiplayer_authority():
 		return
+	# While the build menu is open, its UI (options, close X) owns the mouse — don't
+	# turn those clicks into a melee swing.
+	if event is InputEventMouseButton:
+		var hud := get_tree().get_first_node_in_group("hud_group")
+		if hud and hud.has_method("is_build_menu_open") and hud.is_build_menu_open():
+			return
 	# Tool selection: number keys 1-9, and B to open the build menu.
 	if event is InputEventKey and event.pressed and not event.echo:
 		if not _is_typing():

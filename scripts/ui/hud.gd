@@ -64,6 +64,10 @@ func close_build_menu() -> void:
 		_build_menu.close()
 
 
+func is_build_menu_open() -> bool:
+	return _build_menu != null and _build_menu.visible
+
+
 func _fix_hotbar_position() -> void:
 	if hotbar:
 		var sz: Vector2 = get_viewport().get_visible_rect().size
