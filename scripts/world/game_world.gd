@@ -54,6 +54,7 @@ var _dist_h: int = 0
 var _water_mat: ShaderMaterial = null
 var _nav_ready: bool = false
 var _house_seq: int = 0        # per-peer counter for unique house ids
+var _raft_seq: int = 0         # per-peer counter for unique player-built raft ids
 var _stick_seq: int = 0        # per-peer counter for unique stick ids (initial spawn)
 var _respawn_rng: RandomNumberGenerator = null   # server-side stick respawn positions
 var _cached: bool = false      # whether this run's island came from the disk cache
@@ -264,7 +265,6 @@ func _setup_map_async() -> void:
 	_setup_water_tides()
 	if not _cached:
 		_save_world_cache()
-	_place_raft()
 	_spawn_sticks()
 	_bg_image = null  # free the ~114 MB source image now that the grid is built
 	_low_res_image = null
@@ -473,42 +473,6 @@ func _place_campfire() -> void:
 	campfire.setup("res://assets/sprites/spr_campfire.png", _map_bounds.get_center())
 
 
-func _place_raft() -> void:
-	## A raft parked at the nearest shore to the spawn point.
-	var raft = RAFT_SCRIPT.new()
-	raft.name = "Raft"
-	add_child(raft)
-	raft.setup("res://assets/sprites/raft.png", _find_raft_spawn_pos())
-
-
-func _find_raft_spawn_pos() -> Vector2:
-	## The nearest shoreline from the map centre, a little way into the water.
-	var from := _map_bounds.get_center()
-	var dist := distance_to_water(from)
-	if dist <= 0.0:
-		return from
-	var dir := _direction_toward_water(from)
-	if dir == Vector2.ZERO:
-		return from
-	return from + dir * (dist + 40.0)
-
-
-func _direction_toward_water(from: Vector2) -> Vector2:
-	## Direction toward the nearest water. The distance field's gradient is zero
-	## at the island centre (a local maximum), so scan a ring of probes and head
-	## toward the one with the shortest distance instead.
-	var best_dir := Vector2.ZERO
-	var best := distance_to_water(from)
-	var step := maxf(DIST_RES * 2.0, 16.0)
-	for k in 8:
-		var d := Vector2.from_angle(TAU * k / 8.0)
-		var pd := distance_to_water(from + d * step)
-		if pd < best:
-			best = pd
-			best_dir = d
-	return best_dir
-
-
 # ------------------------------------------------------------------ sticks
 func _spawn_sticks() -> void:
 	## Scatter STICK_COUNT sticks at random walkable spots. Uses the island seed so
@@ -673,6 +637,51 @@ func recv_house_spawn(house_id: String, pos: Vector2) -> void:
 @rpc("authority", "call_remote", "reliable")
 func _broadcast_house_spawn(house_id: String, pos: Vector2) -> void:
 	_spawn_house(house_id, pos)
+
+
+# ------------------------------------------------------------------ raft building
+func _next_raft_id() -> String:
+	var pid: int = multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 1
+	_raft_seq += 1
+	return "raft_%d_%d" % [pid, _raft_seq]
+
+
+func request_place_raft(pos: Vector2) -> Node2D:
+	## Called by the local player. Spawns a raft at `pos` and relays it to peers.
+	var raft_id := _next_raft_id()
+	var raft: Node2D = _spawn_raft(raft_id, pos)
+	if raft == null:
+		return null
+	if multiplayer.multiplayer_peer == null or multiplayer.get_peers().size() == 0:
+		return raft  # singleplayer
+	if NetworkManager.is_server:
+		_broadcast_raft_spawn.rpc(raft_id, pos)
+	else:
+		recv_raft_spawn.rpc_id(1, raft_id, pos)
+	return raft
+
+
+func _spawn_raft(raft_id: String, pos: Vector2) -> Node2D:
+	if get_node_or_null(raft_id):
+		return null  # already placed (dedupe on the originating peer)
+	var raft = RAFT_SCRIPT.new()
+	raft.name = raft_id
+	add_child(raft)
+	raft.setup("res://assets/sprites/raft.png", pos)
+	return raft
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func recv_raft_spawn(raft_id: String, pos: Vector2) -> void:
+	if not NetworkManager.is_server:
+		return
+	_spawn_raft(raft_id, pos)
+	_broadcast_raft_spawn.rpc(raft_id, pos)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _broadcast_raft_spawn(raft_id: String, pos: Vector2) -> void:
+	_spawn_raft(raft_id, pos)
 
 
 @rpc("any_peer", "call_remote", "reliable")

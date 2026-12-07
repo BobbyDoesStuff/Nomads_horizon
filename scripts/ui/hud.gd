@@ -2,6 +2,7 @@ extends CanvasLayer
 ## HUD overlay — health, hotbar, minimap, and chat toggle.
 
 const WATER_MINIMAP_SHADER := preload("res://assets/shaders/water_minimap.gdshader")
+const BuildMenuScript := preload("res://scripts/ui/build_menu.gd")
 const TOOL_NAMES := ["", "sword", "axe", "pickaxe", "hammer", "showel", "fishingpole", "watercan", "shield"]
 const ICON_FRAME := 460
 
@@ -17,6 +18,7 @@ const ICON_FRAME := 460
 
 var _minimap:      Control       = null
 var _minimap_dot:  ColorRect     = null
+var _build_menu:   Control       = null
 var _remote_dots:  Dictionary    = {}    # peer_id → ColorRect
 var _map_size:     Vector2       = Vector2.ZERO
 var _hotbar_styles: Array = []
@@ -30,7 +32,36 @@ func _ready() -> void:
 	chat_box.add_to_group("chat_box")
 	_build_minimap()
 	_build_hotbar()
+	_build_build_menu()
 	_fix_hotbar_position()
+
+
+func _build_build_menu() -> void:
+	_build_menu = BuildMenuScript.new()
+	_build_menu.name = "BuildMenu"
+	add_child(_build_menu)
+	_build_menu.option_selected.connect(_on_build_option)
+
+
+func _on_build_option(kind: String) -> void:
+	_build_menu.close()
+	var player := _get_local_player()
+	if player:
+		player.start_placement(kind)
+
+
+func toggle_build_menu() -> void:
+	if _build_menu == null:
+		return
+	if _build_menu.visible:
+		_build_menu.close()
+	else:
+		_build_menu.open()
+
+
+func close_build_menu() -> void:
+	if _build_menu:
+		_build_menu.close()
 
 
 func _fix_hotbar_position() -> void:
@@ -166,6 +197,8 @@ func _process(delta: float) -> void:
 		fish_label.text = "Fish: %d" % local.fish
 		stone_label.text = "Stone: %d" % local.stone
 		stick_label.text = "Sticks: %d" % local.stick
+		if _build_menu and _build_menu.visible:
+			_build_menu.refresh(local.wood, local.stone)
 		if local._current_tool != _last_tool:
 			_last_tool = local._current_tool
 			_update_hotbar_selection()

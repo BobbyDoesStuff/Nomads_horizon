@@ -11,6 +11,7 @@ extends CharacterBody2D
 var player_name: String = ""   # display name shown above head + in chat
 
 const SUBMERGE_SHADER := preload("res://assets/shaders/player_submerge.gdshader")
+const BuildDefs := preload("res://scripts/ui/build_menu.gd")   # shared house/raft costs
 
 var stamina: float = 0.0
 var health: float = 0.0
@@ -47,6 +48,7 @@ var _nearby_stick:    Node   = null  # stick in range (left-click to pick up)
 var _near_water:     bool    = false # near/touching/inside water (fishing rod)
 var _water_dir:      Vector2 = Vector2.ZERO  # direction toward the nearest water
 var _placing:        bool    = false # house placement mode (hammer + B)
+var _place_kind:     String  = ""     # "house" or "raft" while placing
 var _ghost:          Node2D  = null  # house ghost preview (follows the cursor)
 var _building_house: Node2D  = null  # house the player is constructing (auto-walks + hammers)
 var _hammering:      bool    = false # local player is actively hammering the house
@@ -112,6 +114,7 @@ const SNAP_LIFETIME := 1.0    # discard snapshots older than this (s)
 const BUILD_RANGE := 260.0    # how close the player must stand to a house to build it
 const RAFT_BOARD_RANGE := 140.0   # how close the player must be to board the raft
 const RAFT_SPEED := 260.0         # raft speed while sailing
+const RAFT_BUILD_SCALE := 0.15    # world scale of a placed raft (matches raft.gd)
 
 
 func _ready() -> void:
@@ -256,6 +259,9 @@ func _set_tool(index: int) -> void:
 		return
 	if _placing:
 		_set_place_mode(false)  # switching tools cancels house placement
+	var hud := get_tree().get_first_node_in_group("hud_group")
+	if hud and hud.has_method("close_build_menu"):
+		hud.close_build_menu()
 	_cancel_building()  # switching tools abandons the current build
 	_cancel_harvest()  # stop harvesting before switching tools
 	_apply_tool(index)
@@ -578,13 +584,19 @@ func _collect_stick(item: Node) -> void:
 	_nearby_stick = null
 
 
-# ------------------------------------------------------------------ house placement
+# ------------------------------------------------------------------ build placement
 func _get_build_manager() -> Node:
 	return get_tree().get_first_node_in_group("build")
 
 
+func start_placement(kind: String) -> void:
+	## Called by the build menu once the player picks an unlocked option.
+	_place_kind = kind
+	_set_place_mode(true)
+
+
 func _set_place_mode(on: bool) -> void:
-	# House placement only makes sense while the hammer (tool 3) is equipped.
+	# Placement only makes sense while the hammer (tool 3) is equipped.
 	if on and _current_tool != 3:
 		return
 	_placing = on
@@ -596,28 +608,43 @@ func _set_place_mode(on: bool) -> void:
 		_channeling = false
 		_cancel_building()  # entering placement mode abandons the current build
 		_refresh_ghost()
+	else:
+		_place_kind = ""
 
 
 func _setup_ghost() -> void:
 	_ghost = Node2D.new()
-	_ghost.name = "HouseGhost"
+	_ghost.name = "BuildGhost"
 	_ghost.z_index = 100
 	add_child(_ghost)
 	var sprite := Sprite2D.new()
 	sprite.name = "Sprite"
 	sprite.centered = false
-	sprite.modulate = Color(1, 1, 1, 0.5)  # 50% opacity preview
+	sprite.modulate = Color(1, 1, 1, 0.55)  # translucent preview; tinted by _update_ghost
 	_ghost.add_child(sprite)
 
 
 func _refresh_ghost() -> void:
-	# Configure the ghost from the finished (4-stage) house image so the preview
-	# matches what will eventually be built (same texture, scale and base anchor).
+	# Configure the ghost to match the selected building (house or raft).
+	if _ghost == null:
+		return
+	var sprite: Sprite2D = _ghost.get_node("Sprite")
+	if _place_kind == "raft":
+		var img := _load_png("res://assets/sprites/raft.png")
+		if img == null:
+			sprite.texture = null
+			sprite.position = Vector2.ZERO
+			return
+		var tex := ImageTexture.create_from_image(img)
+		sprite.texture = tex
+		sprite.scale = Vector2(RAFT_BUILD_SCALE, RAFT_BUILD_SCALE)
+		sprite.position = Vector2(-img.get_width() / 2.0, -img.get_height() / 2.0) * RAFT_BUILD_SCALE
+		return
+	# House: finished (4-stage) image so the preview matches what gets built.
 	var bm := _get_build_manager()
-	if bm == null or _ghost == null:
+	if bm == null:
 		return
 	var final_stage: int = bm.get_stage_count() - 1
-	var sprite: Sprite2D = _ghost.get_node("Sprite")
 	sprite.texture = bm.stage_texture(final_stage)
 	var s: float = bm.stage_scale(final_stage)
 	sprite.scale = Vector2(s, s)
@@ -627,18 +654,52 @@ func _refresh_ghost() -> void:
 func _update_ghost() -> void:
 	if _ghost == null or not _placing:
 		return
-	_ghost.global_position = get_global_mouse_position()
+	var pos := get_global_mouse_position()
+	_ghost.global_position = pos
+	var sprite: Sprite2D = _ghost.get_node("Sprite")
+	if sprite:
+		sprite.modulate = Color(0.3, 1.0, 0.4, 0.55) if _placement_valid(pos) else Color(1.0, 0.3, 0.3, 0.55)
 
 
-func _place_house() -> void:
+func _placement_valid(pos: Vector2) -> bool:
+	## House goes on land, raft goes on water.
+	var world := get_parent()
+	if world == null or not world.has_method("is_water"):
+		return true
+	var water: bool = world.is_water(pos)
+	return water if _place_kind == "raft" else not water
+
+
+func _place_building() -> void:
 	var pos := get_global_mouse_position()
 	var world := get_parent()
-	if world and world.has_method("is_in_bounds") and not world.is_in_bounds(pos):
+	if world == null:
 		return
-	if world == null or not world.has_method("request_place_house"):
+	if world.has_method("is_in_bounds") and not world.is_in_bounds(pos):
 		return
+	if not _placement_valid(pos):
+		return
+	if _place_kind == "raft":
+		if wood < BuildDefs.RAFT_WOOD or not world.has_method("request_place_raft"):
+			return
+		wood -= BuildDefs.RAFT_WOOD
+		var raft: Node = world.request_place_raft(pos)
+		if raft == null:
+			wood += BuildDefs.RAFT_WOOD  # refund
+			return
+		_set_place_mode(false)
+		return
+	# House
+	if wood < BuildDefs.HOUSE_WOOD or stone < BuildDefs.HOUSE_STONE:
+		return
+	if not world.has_method("request_place_house"):
+		return
+	wood -= BuildDefs.HOUSE_WOOD
+	stone -= BuildDefs.HOUSE_STONE
 	var house: Node2D = world.request_place_house(pos)
 	if house == null:
+		wood += BuildDefs.HOUSE_WOOD
+		stone += BuildDefs.HOUSE_STONE
 		return
 	_set_place_mode(false)
 	_cancel_harvest()
@@ -1156,8 +1217,23 @@ func _process_raft_riding(delta: float) -> void:
 
 
 func _find_raft() -> Node:
+	## Nearest raft (for proximity checks — highlight and the Enter key).
+	var nearest: Node = null
+	var best := INF
 	for node in get_tree().get_nodes_in_group("raft"):
-		if is_instance_valid(node):
+		if not is_instance_valid(node):
+			continue
+		var d: float = node.distance_to(global_position)
+		if d < best:
+			best = d
+			nearest = node
+	return nearest
+
+
+func _raft_at(point: Vector2) -> Node:
+	## The raft whose sprite covers `point`, for cursor clicks.
+	for node in get_tree().get_nodes_in_group("raft"):
+		if is_instance_valid(node) and node.is_on_raft(point):
 			return node
 	return null
 
@@ -1166,23 +1242,29 @@ func _update_raft_highlight() -> void:
 	# Only the local player's proximity highlights the raft.
 	if multiplayer.multiplayer_peer != null and not is_multiplayer_authority():
 		return
-	var raft := _find_raft()
-	if raft == null:
+	var nearest: Node = null
+	var best := INF
+	for node in get_tree().get_nodes_in_group("raft"):
+		if not is_instance_valid(node):
+			continue
+		node.set_highlighted(false)
+		var d: float = node.distance_to(global_position)
+		if d < best:
+			best = d
+			nearest = node
+	if nearest == null or _raft != null:
 		return
-	if _raft != null:
-		raft.set_highlighted(false)
-		return
-	raft.set_highlighted(raft.distance_to(global_position) <= RAFT_BOARD_RANGE)
+	nearest.set_highlighted(best <= RAFT_BOARD_RANGE)
 
 
 func _try_raft_interact() -> bool:
 	# Board the raft (when on foot and clicking it) or get off (when riding).
 	if _raft != null and is_instance_valid(_raft):
 		return _try_disembark()
-	var raft := _find_raft()
+	var raft := _raft_at(get_global_mouse_position())
 	if raft == null:
 		return false
-	if raft.distance_to(global_position) <= RAFT_BOARD_RANGE and raft.is_on_raft(get_global_mouse_position()):
+	if raft.distance_to(global_position) <= RAFT_BOARD_RANGE:
 		_board_raft(raft)
 		return true
 	return false
@@ -1254,20 +1336,22 @@ func _on_path_ready(path: Array) -> void:
 func _input(event: InputEvent) -> void:
 	if multiplayer.multiplayer_peer != null and not is_multiplayer_authority():
 		return
-	# Tool selection: number keys 1-9, and B to toggle house placement.
+	# Tool selection: number keys 1-9, and B to open the build menu.
 	if event is InputEventKey and event.pressed and not event.echo:
 		if not _is_typing():
 			if event.keycode >= KEY_1 and event.keycode <= KEY_9:
 				_set_tool(event.keycode - KEY_2)
 			elif event.keycode == KEY_B:
-				# B toggles house placement, but only while the hammer is equipped.
+				# B opens the build menu, but only while the hammer is equipped.
 				if _current_tool == 3:
-					_set_place_mode(not _placing)
-	# House placement: left-click places the house, right-click cancels.
+					var hud := get_tree().get_first_node_in_group("hud_group")
+					if hud and hud.has_method("toggle_build_menu"):
+						hud.toggle_build_menu()
+	# Build placement: left-click places the ghost, right-click cancels.
 	if _placing and event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if not _is_typing():
-				_place_house()
+				_place_building()
 			return
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			_set_place_mode(false)
