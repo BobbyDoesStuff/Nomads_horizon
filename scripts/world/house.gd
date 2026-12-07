@@ -82,16 +82,19 @@ func _finish() -> void:
 
 func _add_collision() -> void:
 	# A diamond footprint at the base (same shape the old blocks used) so the
-	# finished house blocks the player from walking through it.
+	# finished house blocks the player from walking through it. Sized to cover the
+	# house's full rendered height, not just the base — otherwise the player could
+	# walk into the upper part of the sprite.
 	var body := StaticBody2D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
 	var shape := CollisionShape2D.new()
 	var poly := ConvexPolygonShape2D.new()
 	var hw := _footprint_width * 0.5
-	var hh := _footprint_width * 0.25
+	var height: float = float(_heights[STAGE_COUNT - 1]) if _heights.size() > 0 else _footprint_width
+	var mid: float = -height * 0.5
 	poly.points = PackedVector2Array([
-		Vector2(0, -hh), Vector2(hw, 0), Vector2(0, hh), Vector2(-hw, 0),
+		Vector2(0.0, -height), Vector2(hw, mid), Vector2(0.0, 0.0), Vector2(-hw, mid),
 	])
 	shape.shape = poly
 	body.add_child(shape)
